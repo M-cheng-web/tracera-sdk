@@ -1,0 +1,66 @@
+export { createBrowserClient as createTracera } from "./client";
+export { TraceraConfigError } from "./options";
+export {
+  captureReactError,
+  createVueErrorHandler,
+  type VueErrorHandler,
+} from "./framework-helpers";
+export {
+  TRACERA_CLIENT_EVENT,
+  TRACERA_EVENT_LABEL_ZH_CN,
+  getTraceraEventLabelZhCn,
+} from "@tracera/internal-core";
+export type {
+  BlankScreenOptions,
+  BreadcrumbInput,
+  BeforeBeacon,
+  BeforeEvent,
+  CaptureNotice,
+  CheckRequest,
+  CheckRequestContext,
+  CheckRequestResult,
+  ClientContextSnapshot,
+  ClickOptions,
+  CollectionOptions,
+  CommandResult,
+  DiagnosticSummary,
+  DiagnosticsSnapshot,
+  ErrorAttachmentProvider,
+  ExposureOptions,
+  ClickRegistrationOptions,
+  LocalEventMap,
+  LocalEventName,
+  PerformanceOptions,
+  PluginCollectionState,
+  PluginContext,
+  PluginEventCandidate,
+  PluginUseResult,
+  ResolvedTraceraOptions,
+  ReportNotice,
+  ResolveRequestHeaders,
+  ResolveRequestHeadersContext,
+  SdkRequestKind,
+  SdkRequestMethod,
+  TraceraClient,
+  TraceraOptions,
+  TraceraPlugin,
+} from "./types";
+export type {
+  ApplicationPageIdentity,
+  ArtifactReferenceV2,
+  BrowserCollectEventV2,
+  CollectionPolicyStateV2,
+  CollectionPolicyV2,
+  CollectEventV2,
+  CollectResponseV2,
+  CollectRequestV2,
+  EventType,
+  JsonObject,
+  JsonValue,
+} from "@tracera/protocol";
+export {
+  TRACERA_EVENT_CAPABILITY_PROFILE,
+  TRACERA_EVENT_CAPABILITY_PROFILES,
+  TRACERA_EVENT_NAME,
+  TRACERA_EVENT_TYPE,
+} from "@tracera/protocol";

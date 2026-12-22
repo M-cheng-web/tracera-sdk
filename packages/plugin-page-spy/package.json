@@ -1,0 +1,19 @@
+{
+  "name": "@tracera/plugin-page-spy",
+  "version": "1.0.0",
+  "description": "Tracera 可选的用户同意式 PageSpy 实时调试插件",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "require": "./dist/index.cjs" } },
+  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
+  "sideEffects": false,
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/M-cheng-web/tracera-sdk.git", "directory": "packages/plugin-page-spy" },
+  "publishConfig": { "access": "public", "provenance": true },
+  "scripts": { "clean": "rimraf dist", "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean --external @tracera/browser", "typecheck": "tsc --noEmit -p tsconfig.json", "prepack": "node ../../scripts/package-metadata.mjs prepare .", "postpack": "node ../../scripts/package-metadata.mjs clean ." },
+  "dependencies": { "@huolala-tech/page-spy-browser": "2.4.0", "@tracera/protocol": "workspace:^" },
+  "peerDependencies": { "@tracera/browser": "^1.0.0" },
+  "devDependencies": { "@tracera/browser": "workspace:^" }
+}

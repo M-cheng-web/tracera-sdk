@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000001000,
+    "sdkName": "tracera-apple",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "ios",
+    "framework": "swift",
+    "sessionId": "session-native-1",
+    "clientId": "client-native-1",
+    "collectionPolicy": {
+      "appliedRevision": 7,
+      "detailSessionSelected": true,
+      "detailSessionSampleRate": 1,
+      "localLocks": 0
+    },
+    "build": {
+      "applicationId": "io.tracera.fixture",
+      "applicationVersion": "1.0.0",
+      "buildNumber": "42",
+      "debugArtifactId": "debug-ios-42",
+      "nativeArchitecture": "arm64",
+      "imageIds": ["AABBCCDD-0000-1111-2222-333344445555"]
+    }
+  },
+  "events": [
+    {
+      "eventId": "event-app-start",
+      "timestamp": 1800000000000,
+      "type": "lifecycle",
+      "name": "app_start",
+      "data": { "startKind": "cold" }
+    },
+    {
+      "eventId": "event-screen-view",
+      "timestamp": 1800000000100,
+      "type": "view",
+      "name": "screen_view",
+      "viewId": "view-home-1",
+      "data": { "screenName": "Home" }
+    },
+    {
+      "eventId": "event-native-crash",
+      "timestamp": 1800000000200,
+      "type": "error",
+      "name": "native_crash",
+      "data": {
+        "severity": "fatal",
+        "errorName": "SIGABRT",
+        "message": "fixture crash",
+        "mechanism": "signal",
+        "crashedThreadId": "main",
+        "threads": [
+          {
+            "id": "main",
+            "name": "main",
+            "crashed": true,
+            "frames": [
+              {
+                "instructionAddress": "0x100001234",
+                "imageId": "AABBCCDD-0000-1111-2222-333344445555"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "delivery": {
+    "schemaVersion": 1,
+    "batchId": "batch-native-1",
+    "eventIds": ["event-app-start", "event-screen-view", "event-native-crash"]
+  }
+}

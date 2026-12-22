@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000001000,
+    "sdkName": "tracera-apple",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "ios",
+    "sessionId": "session-1",
+    "clientId": "client-1"
+  },
+  "events": [
+    {
+      "eventId": "event-crash",
+      "timestamp": 1800000000000,
+      "type": "error",
+      "name": "native_crash",
+      "data": {
+        "severity": "fatal",
+        "errorName": "SIGABRT",
+        "message": "boom",
+        "mechanism": "signal",
+        "threads": [{ "id": "main", "stack": "frame" }]
+      }
+    }
+  ]
+}

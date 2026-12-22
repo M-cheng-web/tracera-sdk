@@ -1,0 +1,16 @@
+{
+  "success": true,
+  "message": "",
+  "code": "SUCCESS",
+  "result": {
+    "schemaVersion": 2,
+    "pluginControls": {},
+    "deliveryReceipt": {
+      "schemaVersion": 1,
+      "batchId": "batch-native-1",
+      "acceptedEventIds": ["event-app-start"]
+    }
+  },
+  "timestamp": 1800000002000,
+  "requestId": "request-receipt-1"
+}

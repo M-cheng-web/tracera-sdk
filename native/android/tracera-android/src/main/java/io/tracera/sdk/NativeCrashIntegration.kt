@@ -1,0 +1,171 @@
+package io.tracera.sdk
+
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+
+internal object NativeCrashIntegration {
+    private const val RECORD_V5_SIZE = 5824L
+    private const val MAX_FRAMES = 64
+    private const val IMAGE_ID_BYTES = 72
+    private const val REPORT_ID_BYTES = 64
+    private var loaded = false
+
+    fun installHandlerOnly(directory: File, initialCrashReportId: String): (() -> Unit)? {
+        val record = File(directory, "pending-native-crash.bin")
+        if (!loaded) {
+            loaded = runCatching { System.loadLibrary("tracera_crash"); true }.getOrDefault(false)
+        }
+        if (!loaded) return null
+        runCatching { nativeSetCrashReportId(initialCrashReportId) }
+        if (nativeInstall(record.absolutePath) != 0) return null
+        return { nativeUninstall() }
+    }
+
+    fun setCrashReportId(reportId: String) {
+        if (!loaded) return
+        runCatching { nativeSetCrashReportId(reportId) }
+    }
+
+    private fun clearCrashArtifact(file: File) {
+        if (loaded) {
+            runCatching { nativeAcknowledge() }
+        } else {
+            file.delete()
+        }
+    }
+
+    internal fun consume(client: TraceraClient, file: File, sidecar: CrashSidecar? = null) {
+        if (!file.exists()) return
+        val length = file.length()
+        if (length == 0L) return
+        if (length != RECORD_V5_SIZE) {
+            clearCrashArtifact(file)
+            return
+        }
+        val parsed = runCatching { parseRecord(file.readBytes()) }.getOrNull()
+        if (parsed == null) {
+            clearCrashArtifact(file)
+            return
+        }
+        val knownImages = sidecar?.binaryImages ?: binaryImages()
+        val loadAddressById = knownImages.mapNotNull { img -> img.loadAddress?.let { img.imageId to it } }.toMap()
+        val frames = parsed.frames.map { frame ->
+            buildMap<String, Any?> {
+                put("instructionAddress", "0x${frame.instructionAddress.toULong().toString(16)}")
+                frame.imageId?.let { id ->
+                    put("imageId", id)
+                    loadAddressById[id]?.let { put("imageAddress", it) }
+                }
+            }
+        }
+        val reportId = parsed.crashReportId
+            ?: sidecar?.crashReportId
+            ?: "crash-${UUID.randomUUID().toString().lowercase()}"
+        val committed = client.commitCrashRecoverySynchronously(
+            errorName = "Signal${parsed.signal}",
+            message = "Previous process terminated by native signal",
+            mechanism = "native_signal",
+            stack = "signal=${parsed.signal} code=${parsed.code} fault=0x${parsed.faultAddress.toULong().toString(16)} pc=0x${parsed.programCounter.toULong().toString(16)} frames=${frames.size}",
+            frames = frames,
+            crashReportId = reportId,
+            occurredAt = parsed.occurredAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
+            sidecar = sidecar,
+        )
+        // Crash-safe recovery: ONLY truncate/delete the pending crash artifact AFTER SQLite WAL COMMIT succeeds.
+        if (committed) {
+            clearCrashArtifact(file)
+        }
+    }
+
+    private data class ParsedFrame(val instructionAddress: Long, val imageId: String?)
+    private data class ParsedRecord(
+        val signal: Int,
+        val code: Int,
+        val faultAddress: Long,
+        val programCounter: Long,
+        val occurredAt: Long,
+        val crashReportId: String?,
+        val frames: List<ParsedFrame>,
+    )
+
+    private fun readCString(buffer: ByteBuffer, capacity: Int): String? {
+        val raw = ByteArray(capacity)
+        buffer.get(raw)
+        val end = raw.indexOf(0).takeIf { it >= 0 } ?: raw.size
+        return raw.copyOf(end).toString(Charsets.US_ASCII).takeIf(String::isNotEmpty)
+    }
+
+    private fun parseRecord(raw: ByteArray): ParsedRecord? {
+        val bytes = ByteBuffer.wrap(raw).order(ByteOrder.nativeOrder())
+        val version = bytes.int
+        val signal = bytes.int
+        val code = bytes.int
+        val frameCount = bytes.int
+        val faultAddress = bytes.long
+        val programCounter = bytes.long
+        val canonicalProgramCounter = bytes.long
+        bytes.long // process_id
+        val occurredAt = bytes.long
+
+        if (version == 5 && raw.size.toLong() == RECORD_V5_SIZE) {
+            val mainImageId = readCString(bytes, IMAGE_ID_BYTES)
+            val reportId = readCString(bytes, REPORT_ID_BYTES)
+            val rawAddrs = LongArray(MAX_FRAMES) { bytes.long }
+            val canonicalAddrs = LongArray(MAX_FRAMES) { bytes.long }
+            val frameImageIds = Array(MAX_FRAMES) { readCString(bytes, IMAGE_ID_BYTES) }
+            val count = frameCount.coerceIn(0, MAX_FRAMES)
+            val frames = mutableListOf<ParsedFrame>()
+            for (index in 0 until count) {
+                val addr = if (canonicalAddrs[index] != 0L) canonicalAddrs[index] else rawAddrs[index]
+                if (addr != 0L) {
+                    frames += ParsedFrame(addr, frameImageIds[index])
+                }
+            }
+            if (frames.isEmpty()) {
+                val pc = if (canonicalProgramCounter != 0L) canonicalProgramCounter else programCounter
+                if (pc != 0L) frames += ParsedFrame(pc, mainImageId)
+            }
+            return ParsedRecord(signal, code, faultAddress, programCounter, occurredAt, reportId, frames)
+        }
+        return null
+    }
+
+    @JvmStatic private external fun nativeInstall(path: String): Int
+    @JvmStatic private external fun nativeSetCrashReportId(reportId: String)
+    @JvmStatic private external fun nativeAcknowledge()
+    @JvmStatic private external fun nativeUninstall()
+    @JvmStatic private external fun nativeImageIds(): Array<String>
+    @JvmStatic private external fun nativeBinaryImages(): Array<String>
+
+    fun imageIds(): List<String> = if (loaded) {
+        runCatching { nativeImageIds().filter(String::isNotEmpty).distinct().take(64) }.getOrDefault(emptyList())
+    } else {
+        emptyList()
+    }
+
+    fun binaryImages(): List<NativeBinaryImage> = if (loaded) {
+        runCatching {
+            nativeBinaryImages().mapNotNull { entry ->
+                val parts = entry.split('|')
+                if (parts.size < 5 || parts[0].isEmpty()) return@mapNotNull null
+                val buildId = parts[0]
+                val abi = parts[1].takeIf(String::isNotEmpty)
+                val name = parts[2].takeIf(String::isNotEmpty)
+                val loadAddress = parts[3].takeIf { it.isNotEmpty() && it != "0x0" }
+                val sizeBytes = parts[4].toLongOrNull()?.takeIf { it > 0L }
+                NativeBinaryImage(
+                    imageId = buildId,
+                    abi = abi,
+                    name = name,
+                    loadAddress = loadAddress,
+                    sizeBytes = sizeBytes,
+                    buildId = buildId,
+                )
+            }.take(256)
+        }.getOrDefault(emptyList())
+    } else {
+        emptyList()
+    }
+}

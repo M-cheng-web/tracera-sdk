@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "tracera-android",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "android",
+    "sessionId": "session-exit-neg-1",
+    "clientId": "client-exit-neg-1",
+    "build": {
+      "applicationId": "io.tracera.demo",
+      "applicationVersion": "1.0.0",
+      "buildNumber": "100",
+      "nativeArchitecture": "arm64-v8a"
+    }
+  },
+  "events": [
+    {
+      "eventId": "event-exit-neg-1",
+      "timestamp": 1800000000000,
+      "type": "error",
+      "name": "native_crash",
+      "data": {
+        "severity": "fatal",
+        "errorName": "ApplicationExitInfo",
+        "message": "Native crash process exit",
+        "mechanism": "application_exit_info",
+        "exitReason": "crash_native",
+        "exitStatus": -11,
+        "threads": [
+          {
+            "id": "main",
+            "name": "main",
+            "crashed": true,
+            "stack": "ApplicationExitInfo reason=crash_native status=-11"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "@tracera/browser",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "web",
+    "sessionId": "session-vital-bad-1",
+    "clientId": "client-vital-bad-1"
+  },
+  "events": [
+    {
+      "eventId": "event-vital-bad-1",
+      "timestamp": 1800000000000,
+      "type": "performance",
+      "name": "web_vital",
+      "pageUrl": "https://example.test/",
+      "viewId": "view-vital-bad-1",
+      "data": {
+        "metricId": "v1-lcp-1",
+        "metricName": "LCP",
+        "value": 1234,
+        "unit": "ms",
+        "attribution": { "element": "img.hero" }
+      }
+    }
+  ]
+}

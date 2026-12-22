@@ -1,0 +1,54 @@
+{
+  "name": "@tracera/browser",
+  "version": "1.0.0",
+  "description": "面向 Tracera 兼容服务端的生产级 Browser 遥测 SDK",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "unpkg": "./dist/iife/index.global.js",
+  "jsdelivr": "./dist/iife/index.global.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./plugin": {
+      "types": "./dist/plugin.d.ts",
+      "import": "./dist/plugin.js",
+      "require": "./dist/plugin.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "sideEffects": false,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/M-cheng-web/tracera-sdk.git",
+    "directory": "packages/browser"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "tsup --config tsup.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "prepack": "node ../../scripts/package-metadata.mjs prepare .",
+    "postpack": "node ../../scripts/package-metadata.mjs clean ."
+  },
+  "dependencies": {
+    "@tracera/protocol": "workspace:^",
+    "web-vitals": "6.2.3"
+  },
+  "devDependencies": {
+    "@tracera/internal-core": "workspace:*"
+  }
+}

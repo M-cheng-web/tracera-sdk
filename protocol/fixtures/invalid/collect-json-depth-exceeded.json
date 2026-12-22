@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "@tracera/browser",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "web",
+    "sessionId": "session-web",
+    "clientId": "client-web"
+  },
+  "events": [
+    {
+      "eventId": "event-deep",
+      "timestamp": 1800000000000,
+      "type": "custom",
+      "name": "deep",
+      "data": { "a": { "b": { "c": { "d": { "e": { "f": { "g": true } } } } } } }
+    }
+  ]
+}

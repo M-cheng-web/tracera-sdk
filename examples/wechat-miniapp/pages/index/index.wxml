@@ -1,0 +1,1 @@
+<view class="page"><button bindtap="captureExample">Capture event</button></view>

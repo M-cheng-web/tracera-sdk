@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000001000,
+    "sdkName": "tracera-android",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "android",
+    "sessionId": "session-1",
+    "clientId": "client-1"
+  },
+  "events": [
+    {
+      "eventId": "event-screen",
+      "timestamp": 1800000000000,
+      "type": "view",
+      "name": "screen_view",
+      "data": { "screenName": "Home" }
+    }
+  ]
+}

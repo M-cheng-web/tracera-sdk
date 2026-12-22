@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000001000,
+    "sdkName": "tracera-android",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "android",
+    "framework": "android-native",
+    "sessionId": "session-native-policy",
+    "clientId": "client-native-policy",
+    "collectionPolicy": {
+      "appliedRevision": 1,
+      "detailSessionSelected": true,
+      "detailSessionSampleRate": 2,
+      "localLocks": 0
+    }
+  },
+  "events": [
+    {
+      "eventId": "event-native-policy",
+      "timestamp": 1800000000000,
+      "type": "custom",
+      "name": "invalid_policy",
+      "data": {}
+    }
+  ],
+  "delivery": {
+    "schemaVersion": 1,
+    "batchId": "batch-native-policy",
+    "eventIds": ["event-native-policy"]
+  }
+}

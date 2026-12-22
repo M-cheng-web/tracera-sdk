@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1,
+    "sdkName": "custom",
+    "sdkVersion": "1",
+    "runtimePlatform": "ios",
+    "sessionId": "s",
+    "clientId": "c",
+    "screenWidth": 0,
+    "screenHeight": 0,
+    "collectionPolicy": {
+      "appliedRevision": 0,
+      "detailSessionSelected": false,
+      "detailSessionSampleRate": 0,
+      "localLocks": 0
+    }
+  },
+  "events": [{
+    "eventId": "e",
+    "timestamp": 1,
+    "type": "performance",
+    "name": "custom_metric",
+    "data": {
+      "metricName": "m",
+      "value": 0
+    }
+  }]
+}

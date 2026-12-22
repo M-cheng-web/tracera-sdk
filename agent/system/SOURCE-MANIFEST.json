@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 3,
+  "upstream": "https://github.com/henrygd/beszel",
+  "tag": "v0.19.0",
+  "version": "0.19.0",
+  "commit": "180f21879e0eb1d2ac1421049027c97d6223bc39",
+  "sha256": "233d961e0c1ec13dbeb812ce9d8047754ae1d056e37e2440827dfcdfb981d10d",
+  "sha256Algorithm": "checkout the recorded commit as beszel-main, then run: find beszel-main -type f -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256",
+  "license": "MIT",
+  "licenseFiles": ["agent/system/LICENSE"],
+  "noticeFiles": ["agent/system/NOTICE"],
+  "upstreamSource": "https://github.com/henrygd/beszel/tree/180f21879e0eb1d2ac1421049027c97d6223bc39",
+  "sourceFileCount": 471,
+  "inventory": {
+    "ui": {
+      "upstreamPath": "internal/site/src",
+      "routes": ["home", "system", "containers"],
+      "systemViews": [
+        "fixed-system-cards",
+        "system/fixed-tabs-and-two-column-charts",
+        "per-system-containers-table-and-history",
+        "per-system-smart",
+        "per-system-systemd"
+      ],
+      "settings": ["notification-channels", "quiet-hours"],
+      "dialogsAndNavigation": [
+        "add-system",
+        "alerts-sheet",
+        "active-alerts",
+        "navbar",
+        "mode-toggle",
+        "theme-provider"
+      ],
+      "primitives": [
+        "area-chart",
+        "line-chart",
+        "chart-time-select",
+        "table",
+        "tabs",
+        "sheet",
+        "dialog",
+        "dropdown-menu",
+        "select",
+        "switch",
+        "slider",
+        "input-copy",
+        "toast"
+      ],
+      "excludedFromTracera": [
+        "login",
+        "forgot-password",
+        "otp",
+        "PocketBase client",
+        "OAuth and user management",
+        "backup UI",
+        "General display preferences",
+        "YAML Config UI",
+        "global SMART/systemd/ZFS pages",
+        "ZFS and Btrfs product surfaces",
+        "manual alert-history deletion",
+        "cross-system alert copying",
+        "command palette and Cmd/Ctrl+K"
+      ]
+    },
+    "agent": {
+      "upstreamPath": "agent",
+      "collectors": [
+        "cpu",
+        "memory",
+        "swap",
+        "disk",
+        "disk-io",
+        "network",
+        "load",
+        "temperature",
+        "fan",
+        "battery",
+        "gpu",
+        "containers",
+        "smart",
+        "mdraid",
+        "systemd",
+        "uptime"
+      ],
+      "protocolAndIdentity": [
+        "client",
+        "connection-manager",
+        "fingerprint",
+        "response",
+        "handlers",
+        "data-dir",
+        "health"
+      ],
+      "details": ["container-info", "container-logs", "smart", "systemd"],
+      "upstreamOnlyFiles": ["server.go", "server_test.go", "update.go"]
+    },
+    "alerts": {
+      "upstreamSource": "internal/site/src/lib/alerts.ts",
+      "upstreamEvaluator": "internal/alerts/alerts_system.go",
+      "types": [
+        "Status",
+        "CPU",
+        "CPUIOWait",
+        "CPUSteal",
+        "Memory",
+        "Disk",
+        "Bandwidth",
+        "GPU",
+        "Temperature",
+        "LoadAvg5",
+        "Battery",
+        "ContainerHealth",
+        "SystemdFailed"
+      ],
+      "traceraExtensions": [
+        {
+          "type": "SMART",
+          "metric": "smart",
+          "reason": "on-demand smartctl detail is a first-class Agent capability and is evaluated only when SMART facts are reported"
+        }
+      ],
+      "sourceDiscrepancies": [
+        "README advertises fan-speed alerts, but the locked v0.19.0 alertInfo/evaluator do not expose a FanSpeed alert type; Tracera must not invent one without an explicit source change."
+      ],
+      "notificationMapping": {
+        "equivalent": ["generic-webhook", "Feishu bot", "WeCom bot"],
+        "adapted": [
+          "email is represented by the Tracera notification channel contract"
+        ],
+        "excluded": [
+          "Shoutrrr URL matrix and PocketBase notification settings are not Tracera authorities"
+        ]
+      }
+    }
+  },
+  "traceraModifications": [
+    "Replace PocketBase records/realtime with Tracera Admin API, PostgreSQL metadata/current, ClickHouse history, Valkey lease/fencing, and RustFS object storage evidence.",
+    "Keep the Agent outbound-only and bind each Admin-created host to one fixed access key, persistent fingerprint, Hub challenge, generation and heartbeat fencing.",
+    "Adapt the Beszel payload and detail actions to strict Tracera envelopes, bounded limits, explicit unsupported/not-reported/degraded states, and server-owned permissions.",
+    "Use the proven Beszel monitoring interaction primitives inside a smaller Tracera-owned information architecture: fixed system cards, fixed detail tabs/two-column charts, per-system containers/SMART/systemd, compact active alerts and one focused settings page.",
+    "Use Tracera server-domain alert rules/incidents/deliveries as the only alert authority; expose only the fixed Tracera alert catalog without LoadAvg5 and keep history retention-owned.",
+    "Attempt every supported host and container collector without per-profile capability switches or container exclusions; missing hardware, tools, runtime endpoints or permissions remain explicitly not-reported.",
+    "Do not expose ZFS or Btrfs as product capabilities; retain only the internal ZFS ARC correction needed for accurate generic memory accounting."
+  ],
+  "unported": [
+    {
+      "capability": "PocketBase Hub/auth/user management",
+      "reason": "Tracera Hub, bearer/session and role authority replace it"
+    },
+    {
+      "capability": "Beszel OAuth/OIDC and password-reset flows",
+      "reason": "outside the server-monitoring domain"
+    },
+    {
+      "capability": "Beszel backup/S3 and multi-user sharing",
+      "reason": "Tracera storage, project and backup authorities differ"
+    },
+    {
+      "capability": "Shoutrrr provider URL matrix",
+      "reason": "provider ownership and system access contracts are Tracera-specific"
+    },
+    {
+      "capability": "Beszel Hub HTTP server and update self-management",
+      "reason": "only the Agent collector is delivered; Hub is Tracera"
+    },
+    {
+      "capability": "Command palette and Cmd/Ctrl+K",
+      "reason": "product decision uses visible direct navigation for every system-monitoring subpage"
+    },
+    {
+      "capability": "ZFS and Btrfs product surfaces",
+      "reason": "outside Tracera's focused host/container monitoring product; ZFS ARC remains an internal memory-accounting correction only"
+    },
+    {
+      "capability": "Beszel display preferences and YAML configuration UI",
+      "reason": "Tracera has one fixed information architecture and API-owned configuration, so alternate layouts and a second configuration authority are intentionally absent"
+    }
+  ],
+  "verification": {
+    "sourceHashVerified": true,
+    "licenseNoticeVerified": true,
+    "implementationState": "inventory-locked; host/container collectors and protocol boundaries verified",
+    "deliveryTargets": [
+      "linux/amd64",
+      "linux/arm64",
+      "darwin/arm64",
+      "windows/amd64"
+    ],
+    "windowsAmd64": "build, package and static protocol verification complete; real Windows host acceptance pending"
+  }
+}

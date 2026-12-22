@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000001000,
+    "sdkName": "tracera-android",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "android",
+    "sessionId": "session-1",
+    "clientId": "client-1"
+  },
+  "events": [
+    {
+      "eventId": "event-1",
+      "timestamp": 1800000000000,
+      "type": "lifecycle",
+      "name": "app_start",
+      "data": { "startKind": "cold" }
+    }
+  ],
+  "delivery": {
+    "schemaVersion": 1,
+    "batchId": "batch-1",
+    "eventIds": ["different-event"]
+  }
+}

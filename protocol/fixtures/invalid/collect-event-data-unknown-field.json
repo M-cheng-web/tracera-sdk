@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "tracera-android",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "android",
+    "sessionId": "session-native",
+    "clientId": "client-native"
+  },
+  "events": [
+    {
+      "eventId": "event-start",
+      "timestamp": 1800000000000,
+      "type": "lifecycle",
+      "name": "app_start",
+      "data": { "startKind": "cold", "guessedDownloadCount": 1 }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@tracera/example-wechat-miniapp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:example": "tsc --noEmit -p tsconfig.json && node ../../scripts/build-miniapp-example.mjs wechat",
+    "dev": "tsc --noEmit --watch -p tsconfig.json"
+  },
+  "dependencies": { "@tracera/wechat-miniapp": "workspace:^" }
+}

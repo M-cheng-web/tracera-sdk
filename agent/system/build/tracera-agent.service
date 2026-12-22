@@ -1,0 +1,24 @@
+[Unit]
+Description=Tracera Server Agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=tracera-agent
+Group=tracera-agent
+Environment=TRACERA_AGENT_DATA_DIR=/var/lib/tracera-agent
+ExecStart=/usr/local/bin/tracera-agent --profile /etc/tracera-agent/profile.json
+Restart=always
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tracera-agent
+ReadOnlyPaths=/etc/tracera-agent
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

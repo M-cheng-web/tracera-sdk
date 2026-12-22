@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "tracera-apple",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "ios",
+    "sessionId": "session-native",
+    "clientId": "client-native",
+    "build": {
+      "applicationId": "io.tracera.fixture",
+      "applicationVersion": "1.0.0",
+      "buildNumber": "42"
+    }
+  },
+  "events": [
+    {
+      "eventId": "event-crash",
+      "timestamp": 1800000000000,
+      "type": "error",
+      "name": "native_crash",
+      "data": {
+        "severity": "fatal",
+        "errorName": "SIGSEGV",
+        "message": "known crash",
+        "mechanism": "posix_signal",
+        "crashedThreadId": "main",
+        "threads": [
+          {
+            "id": "main",
+            "crashed": true,
+            "frames": [{ "instructionAddress": "not-an-address" }]
+          }
+        ]
+      }
+    }
+  ]
+}

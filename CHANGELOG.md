@@ -1,0 +1,48 @@
+# 变更日志
+
+> 当前 `VERSION`（`1.0.0`）处于首次正式发布前收口阶段；正式发布时将随 `tracera` 与 `tracera-release` 同步归档并创建 `v1.0.0` Tag。
+
+## 未发布
+
+### 公共协议（`@tracera/protocol`）
+
+- 建立严格、平台中立的 Collect V2 线协议、事件目录、复杂度限额与语言中立符合性 Fixture（`protocol/`）；`@tracera/protocol` 为完整受支持的 Node.js 服务端契约。
+- 支持 5 类独立应用运行域（`web`、`wechat_miniapp`、`wechat_minigame`、`ios`、`android`）与 6 端官方应用能力 Profile（含 `web × uniapp`），显式区分 `runtimePlatform` 与 `framework`。
+- 新增一等 `appVersion`、有界首触渠道 `meta.attribution`、页面稳定标识 `pageIdentity: { key, name? }`、结构化错误堆栈/面包屑/`fingerprint`、`requestExtensions` 与 `deliveryReceipt`（四态互斥终态回执）。
+- 新增独立只读连通探针 `POST {serverUrl}/collect-verify`（零落库、零配额消耗）与独立项目级符号上传协议（`POST /api/symbols/upload-tickets` → `PUT` → `complete`，上限 200 MiB，使用 `TRACERA_SYMBOL_KEY` `sym_...`）。
+- 统一宽容/严格模式结构化事件嵌套深度上限，移除冗余 `meta.serviceName` 与 `error/custom`，统一 `serverUrl` 自动归一化（兼容带或不带 `/api` 后缀）。
+
+### Web / H5 / 框架与 Electron Renderer（`@tracera/browser`）
+
+- 全部主流 Web 框架（Vue 2/3、React、Nuxt、Next、Angular、Svelte）与 Electron Renderer 统一直接消费 `@tracera/browser`，不再维护独立框架包装包；内置 `captureReactError` 与 `createVueErrorHandler` 辅助函数。
+- 支持隐私合规静默启动 `optOut: true` 与运行时 `optOut()` / `optIn()` / `isOptedOut()`；统一 6 端 Session 生命周期（默认空闲 30 分钟可配 1 分钟–24 小时、绝对存活 12 小时不可延长），匿名态首次登录保留会话并 Flush 切点，切号或 `clearUser()` 清空面包屑与错误限流、强制轮换 `sessionId` 并通过 `BroadcastChannel` + `tabInstanceId` 防止同源/克隆标签页串号。
+- 严格保持宿主 `fetch` / XHR / Promise 原始语义（仅在配置 `checkRequest`、非流式且 ≤ 64 KiB 时安全 `clone()` 并在 `finally` 取消未读流）；常驻非卸载路径 ≥ 2 KiB 自动启用 Gzip 压缩与 `429 Retry-After` 退避；后台隐藏采用 `<= 48 KiB` `keepalive` Flush，`pagehide` 仅发单个 `page_end` Beacon。
+- 新增 30 条环形操作面包屑、`console.error(Error)` 真实堆栈保留、有界错误限流器、标准 `web-vitals` 轻量采集与 Session 首触 UTM 冻结。
+
+### 官方浏览器插件（`@tracera/plugin-page-spy` / `@tracera/plugin-record-screen`）
+
+- 保持基于 Plugin API v1 的显式延迟加载（仅在 `client.use()` 后按需动态导入）；Core 零上游依赖。
+- `@tracera/plugin-page-spy`：内置开箱即用敏感字段脱敏 `dataProcessor`、一次性 Ticket 边界防竞态，以及 `403` / `SUSPENDED` 立即停服清理。
+- `@tracera/plugin-record-screen`：默认关闭 Canvas 劫持、默认 1.5 MiB 内存缓冲与 512 KiB 压缩后上传上限、按 `sessionId` 确定性采样与切换即清缓冲重拍基线，并在非 HTTPS 内网环境下内置纯 JS SHA-256 兜底。
+
+### UniApp 与微信小程序 / 小游戏（`@tracera/uniapp` / `@tracera/wechat-miniapp`）
+
+- 复用私有 `miniapp-core`，提供统一 options 风格公开门面（`createTraceraUniApp`、`createTraceraWeChatMiniApp`、`createTraceraWeChatMiniGame`）与零 Promise 破坏请求观测；兼容只读/冻结 `wx.request` / `uni.request`（输出 `READONLY_HOST` 诊断并提供 `wrapRequest` 显式封装）。
+- 补齐微信小程序 `wx.getNetworkType` 网络类型采集与小游戏 `wx.onError` / `wx.onMemoryWarning` 监听（绝不为小游戏伪造 View）；当前处于源码级预览与目标构建验证阶段。
+
+### 原生应用（`native/apple` / `native/android`）
+
+- `native/apple`（Swift Package / CocoaPods `Tracera`）：内置精简 MIT `KSCrash`（含 `PrivacyInfo.xcprivacy`、`NOTICE` 与 `LICENSE-APSL-2.0`）、纯 C 栈上静态缓冲 Hang 采栈、多因子 FOOM 判定与 SQLite WAL 持久 Outbox（严格四态 `deliveryReceipt` 驱动、Gzip 压缩与 `429 Retry-After` 退避）。
+- `native/android`（Maven `io.tracera:tracera-android`）：内置精简 MIT `xCrash`（Docker NDK r28 实编 4 ABI 16KB 页对齐 AAR，移除非信号安全 `dl_iterate_phdr()`）、Java/ANR 栈帧规范化、独立面包屑存储与 SQLite WAL 持久 Outbox。
+- 原生双端当前已完成源码、符合性测试、候选制品与脱仓消费者编译，模拟器/物理真机验收留待后续里程碑。
+
+### Go 主机监控 Agent（`agent/system`）
+
+- 独立于应用 Collect 协议域，支持 `linux-amd64`、`linux-arm64`、`darwin-arm64`、`windows-amd64` 四平台静态二进制与宿主机生命周期安装器（升级自动复用本机 `profile.json` 与身份，支持 `--ca-cert`、`--proxy-url` 与私网 `--allow-insecure-http`）。
+- 强制默认 HTTPS/WSS + 双 32 字节随机数 Ed25519 挑战 + `X-Tracera-Machine-Id` 机器身份头；区分可恢复授权暂停低频退避与永久认证拒绝停连；新增 Docker 容器时间窗/关键词脱敏日志检索、容器异常退出/OOM 最后 50 行崩溃遗言捕获与进程级 `bootId` 游标回绕保护。
+- 构建基线升级至 Go `1.27.5`，通过 `govulncheck` 零可达漏洞门禁；Windows 物理主机实装验收留待后续人工补齐。
+
+### 开发 CLI、符号化与交付工具链（`tools/` / `cli/artifacts` / `skills/`）
+
+- 新增零依赖 `tools/tracera-cli.mjs`（`symbols upload`、`release-check`、`verify`、`mcp init`）、SRI 兼容 Source Map 注入库 `tools/tracera-sourcemaps.mjs` 与静态 Go 原生符号上传 CLI `cli/artifacts`（`tracera-artifacts`）。
+- 新增 5 个规范 Skill 模板（`application-sdk`、`system-agent`、`tracera-fix`、`tracera-release-check`、`tracera-user-trace`），严守前端/主机/指标与日志三监控域默认隔离；不发布 npm Registry，统一生成 6 个应用端双文件离线 ZIP 与 4 个主机 Agent 双文件离线 ZIP 交由 `tracera-release` 分发。

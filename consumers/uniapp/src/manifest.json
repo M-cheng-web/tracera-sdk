@@ -1,0 +1,25 @@
+{
+  "name": "Tracera UniApp Consumer",
+  "appid": "__UNI__TRACERA_VERIFY",
+  "description": "Tracera UniApp 多目标验证 Consumer",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "uniStatistics": { "enable": false },
+  "app-plus": {
+    "usingComponents": true,
+    "nvueStyleCompiler": "uni-app",
+    "compilerVersion": 3
+  },
+  "h5": {},
+  "mp-weixin": {
+    "appid": "touristappid",
+    "setting": { "urlCheck": false, "es6": true, "minified": true },
+    "usingComponents": true
+  },
+  "mp-alipay": {
+    "component2": true,
+    "enableAppxNg": true
+  },
+  "vueVersion": "3"
+}

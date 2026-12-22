@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "baseUrl": ".",
+    "paths": {
+      "@tracera/protocol": ["packages/protocol/src/index.ts"],
+      "@tracera/internal-core": ["packages/internal-core/src/index.ts"],
+      "@tracera/miniapp-core": ["packages/miniapp-core/src/index.ts"],
+      "@tracera/browser": ["packages/browser/src/index.ts"],
+      "@tracera/browser/plugin": ["packages/browser/src/plugin.ts"],
+      "@tracera/plugin-page-spy": ["packages/plugin-page-spy/src/index.ts"],
+      "@tracera/plugin-record-screen": ["packages/plugin-record-screen/src/index.ts"],
+      "@tracera/uniapp": ["packages/uniapp/src/index.ts"],
+      "@tracera/wechat-miniapp": ["packages/wechat-miniapp/src/index.ts"],
+      "@tracera/alipay-miniapp": ["packages/alipay-miniapp/src/index.ts"]
+    },
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "useDefineForClassFields": true,
+    "skipLibCheck": true,
+    "declaration": true,
+    "sourceMap": true,
+    "declarationMap": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true
+  }
+}

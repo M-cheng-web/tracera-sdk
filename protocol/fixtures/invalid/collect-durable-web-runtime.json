@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "@tracera/browser",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "web",
+    "sessionId": "session-web",
+    "clientId": "client-web"
+  },
+  "events": [
+    {
+      "eventId": "event-custom",
+      "timestamp": 1800000000000,
+      "type": "custom",
+      "name": "ready",
+      "data": {}
+    }
+  ],
+  "delivery": {
+    "schemaVersion": 1,
+    "batchId": "batch-web",
+    "eventIds": ["event-custom"]
+  }
+}

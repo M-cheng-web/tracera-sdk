@@ -1,0 +1,21 @@
+Tracera SDK Suite
+Copyright 2026 Tracera contributors
+
+This product includes software developed by third parties. Package-level
+dependency licenses remain authoritative and are included in published
+package metadata and release verification.
+
+1. System Agent (agent/system/)
+   Includes source derived from Beszel v0.19.0 under the MIT License.
+   Exact upstream revision and attribution are recorded in
+   agent/system/SOURCE-MANIFEST.json, agent/system/LICENSE and agent/system/NOTICE.
+
+2. Apple Native SDK (native/apple/)
+   Includes trimmed KSCrash v2.6.1 source under the MIT License, and Apple
+   Mach-O utility portions (Sources/CTraceraCrash/KSCrash/RecordingCore/KSMach-O.c)
+   subject to the Apple Public Source License (APSL) Version 2.0.
+   See native/apple/NOTICE and native/apple/LICENSE-APSL-2.0 for full terms.
+
+3. Android Native SDK (native/android/)
+   Includes trimmed xCrash v3.1.0 source under the MIT License.
+   See native/android/NOTICE for full attribution and license text.

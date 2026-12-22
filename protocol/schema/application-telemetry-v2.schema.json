@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/M-cheng-web/tracera-sdk/protocol/schema/application-telemetry-v2.schema.json",
+  "title": "Tracera application telemetry protocol V2",
+  "$defs": {
+    "jsonObject": { "type": "object" },
+    "runtimePlatform": {
+      "enum": ["web", "ios", "android", "wechat_miniapp", "wechat_minigame"]
+    },
+    "nativeBinaryImage": {
+      "type": "object",
+      "required": ["imageId"],
+      "properties": {
+        "imageId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "arch": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "abi": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "loadAddress": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "uuid": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "buildId": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    },
+    "technicalBuildIdentity": {
+      "type": "object",
+      "required": ["applicationId", "applicationVersion", "buildNumber"],
+      "properties": {
+        "applicationId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "applicationVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "buildNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "debugArtifactId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mappingId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nativeArchitecture": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "imageIds": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 160 } },
+        "binaryImages": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/nativeBinaryImage" } }
+      }
+    },
+    "collectionPolicyState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["appliedRevision", "detailSessionSelected", "detailSessionSampleRate", "localLocks"],
+      "properties": {
+        "appliedRevision": { "type": "integer", "minimum": 0 },
+        "detailSessionSelected": { "type": "boolean" },
+        "detailSessionSampleRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "localLocks": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "trafficAttribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "medium": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "campaign": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "term": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sentAt", "sdkName", "sdkVersion", "runtimePlatform", "sessionId", "clientId"],
+      "properties": {
+        "sentAt": { "type": "integer", "minimum": 1 },
+        "sdkName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sdkVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "runtimePlatform": { "$ref": "#/$defs/runtimePlatform" },
+        "framework": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "environment": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "appVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "deviceType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "deviceModel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "os": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "browserType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "networkType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "screenWidth": { "type": "integer", "minimum": 0 },
+        "screenHeight": { "type": "integer", "minimum": 0 },
+        "tags": { "$ref": "#/$defs/jsonObject" },
+        "attribution": { "$ref": "#/$defs/trafficAttribution" },
+        "collectionPolicy": { "$ref": "#/$defs/collectionPolicyState" },
+        "build": { "$ref": "#/$defs/technicalBuildIdentity" }
+      }
+    },
+    "attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "artifactId"],
+      "properties": {
+        "type": { "const": "record_screen" },
+        "artifactId": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "timestamp", "type", "name", "data"],
+      "properties": {
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "timestamp": { "type": "integer", "minimum": 1 },
+        "type": { "enum": ["lifecycle", "view", "interaction", "network", "performance", "error", "custom"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pageUrl": { "type": "string", "format": "uri", "maxLength": 2000 },
+        "pageIdentity": {
+          "type": "object", "additionalProperties": false, "required": ["key"],
+          "properties": {
+            "key": { "type": "string", "minLength": 1, "maxLength": 240 },
+            "name": { "type": "string", "minLength": 1, "maxLength": 120 }
+          }
+        },
+        "viewId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "route": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "data": { "$ref": "#/$defs/jsonObject" },
+        "attributes": { "$ref": "#/$defs/jsonObject" },
+        "attachments": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/attachment" } }
+      },
+      "allOf": [
+        { "if": { "required": ["pageIdentity"] }, "then": { "required": ["viewId"], "anyOf": [{"required": ["pageUrl"]}, {"required": ["route"]}] } },
+        {
+          "if": { "properties": { "type": { "const": "view" }, "name": { "enum": ["page_view", "page_end"] } }, "required": ["type", "name"] },
+          "then": {
+            "required": ["viewId"],
+            "anyOf": [{ "required": ["pageUrl"] }, { "required": ["route"] }]
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "view" }, "name": { "enum": ["screen_view", "screen_end"] } }, "required": ["type", "name"] },
+          "then": { "required": ["viewId"] }
+        },
+        {
+          "if": { "not": { "properties": { "type": { "const": "error" } }, "required": ["type"] } },
+          "then": { "properties": { "attachments": false } }
+        }
+      ]
+    },
+    "collect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "meta", "events"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "meta": { "$ref": "#/$defs/meta" },
+        "events": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/event" } },
+        "pluginSignals": { "type": "object", "maxProperties": 8, "additionalProperties": { "$ref": "#/$defs/jsonObject" } },
+        "extensions": { "$ref": "#/$defs/jsonObject" },
+        "delivery": { "$ref": "#/$defs/durableDelivery" }
+      },
+      "anyOf": [
+        { "properties": { "events": { "minItems": 1 } } },
+        { "required": ["pluginSignals"], "properties": { "pluginSignals": { "minProperties": 1 } } }
+      ]
+    },
+    "durableDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "batchId", "eventIds"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "eventIds": { "type": "array", "minItems": 1, "maxItems": 200, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 120 } }
+      }
+    },
+    "deliveryReceipt": {
+      "type": "object",
+      "required": ["schemaVersion", "batchId", "acceptedEventIds"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "batchId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "acceptedEventIds": { "type": "array", "maxItems": 200, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 120 } },
+        "duplicateEventIds": { "type": "array", "maxItems": 200, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 120 } },
+        "skippedUnsupportedEventIds": { "type": "array", "maxItems": 200, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 120 } },
+        "rejectedInvalidEventIds": { "type": "array", "maxItems": 200, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 120 } }
+      }
+    },
+    "beacon": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "meta", "event"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "accessKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "extensions": { "$ref": "#/$defs/jsonObject" },
+        "meta": { "$ref": "#/$defs/meta" },
+        "event": { "$ref": "#/$defs/event" }
+      }
+    },
+    "collectionPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "revision", "expiresAt", "basePerformanceEnabled", "networkEnabled", "errorEnabled", "behaviorCustomEnabled", "detailSessionSampleRate", "ignoredPageUrlPrefixes", "ignoredHttpUrlPrefixes"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "revision": { "type": "integer", "minimum": 1 },
+        "expiresAt": { "type": "integer", "minimum": 1 },
+        "basePerformanceEnabled": { "type": "boolean" },
+        "networkEnabled": { "type": "boolean" },
+        "errorEnabled": { "type": "boolean" },
+        "behaviorCustomEnabled": { "type": "boolean" },
+        "detailSessionSampleRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "ignoredPageUrlPrefixes": { "type": "array", "maxItems": 64, "items": { "type": "string", "minLength": 1, "maxLength": 2000 } },
+        "ignoredHttpUrlPrefixes": { "type": "array", "maxItems": 64, "items": { "type": "string", "format": "uri", "maxLength": 2000 } },
+        "recordScreenSampleRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "recordScreenMaskTextSelector": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "recordScreenBlockSelector": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "ignoredErrorPatterns": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200 } }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "collectionPolicy", "pluginControls"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "collectionPolicy": { "$ref": "#/$defs/collectionPolicy" },
+        "pluginControls": { "type": "object", "maxProperties": 8, "additionalProperties": { "$ref": "#/$defs/jsonObject" } },
+        "deliveryReceipt": { "$ref": "#/$defs/deliveryReceipt" }
+      }
+    },
+    "artifactTicket": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "artifactId", "artifactType", "contentType", "sizeBytes", "sha256"],
+      "properties": {
+        "schemaVersion": { "const": 2 },
+        "artifactId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "artifactType": { "enum": ["record_screen", "apple_dsym", "android_mapping", "android_native_symbols", "browser_sourcemap"] },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "debugArtifactId": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "applicationId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "applicationVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "buildNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "contentType": { "enum": ["application/gzip", "application/zip", "application/json", "application/octet-stream", "application/x-ndjson"] },
+        "sizeBytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "artifactType": { "const": "record_screen" } }, "required": ["artifactType"] },
+          "then": { "required": ["sessionId"] },
+          "else": { "required": ["debugArtifactId", "applicationId", "applicationVersion", "buildNumber"] }
+        }
+      ]
+    }
+  }
+}

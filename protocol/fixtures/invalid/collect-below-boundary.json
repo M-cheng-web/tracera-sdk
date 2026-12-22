@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 0,
+    "sdkName": "custom",
+    "sdkVersion": "1",
+    "runtimePlatform": "ios",
+    "sessionId": "s",
+    "clientId": "c"
+  },
+  "events": [{
+    "eventId": "e",
+    "timestamp": 0,
+    "type": "custom",
+    "name": "boundary",
+    "data": {}
+  }]
+}

@@ -1,0 +1,10 @@
+{
+  "appid": "touristappid",
+  "compileType": "miniprogram",
+  "miniprogramRoot": "dist/",
+  "projectname": "tracera-wechat-example",
+  "setting": {
+    "es6": true,
+    "minified": true
+  }
+}

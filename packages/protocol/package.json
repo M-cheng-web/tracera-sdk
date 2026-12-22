@@ -1,0 +1,32 @@
+{
+  "name": "@tracera/protocol",
+  "version": "1.0.0",
+  "description": "严格且平台中立的 V2 应用遥测协议",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
+  "sideEffects": false,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/M-cheng-web/tracera-sdk.git",
+    "directory": "packages/protocol"
+  },
+  "publishConfig": { "access": "public", "provenance": true },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "prepack": "node ../../scripts/package-metadata.mjs prepare .",
+    "postpack": "node ../../scripts/package-metadata.mjs clean ."
+  }
+}

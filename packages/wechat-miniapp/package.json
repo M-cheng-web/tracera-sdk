@@ -1,0 +1,34 @@
+{
+  "name": "@tracera/wechat-miniapp",
+  "version": "1.0.0",
+  "description": "面向原生微信小程序与小游戏的 Tracera SDK",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean --external @tracera/protocol",
+    "clean": "rimraf dist",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "prepack": "node ../../scripts/package-metadata.mjs prepare .",
+    "postpack": "node ../../scripts/package-metadata.mjs clean ."
+  },
+  "dependencies": {
+    "@tracera/protocol": "workspace:^"
+  },
+  "devDependencies": {
+    "@tracera/miniapp-core": "workspace:*"
+  },
+  "repository": { "type": "git", "url": "git+https://github.com/M-cheng-web/tracera-sdk.git", "directory": "packages/wechat-miniapp" },
+  "publishConfig": { "access": "public", "provenance": true },
+  "license": "Apache-2.0"
+}

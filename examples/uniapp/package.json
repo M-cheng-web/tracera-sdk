@@ -1,0 +1,1 @@
+{"name":"@tracera/example-uniapp","private":true,"type":"module","scripts":{"dev":"vite --config ../vite.config.ts","build":"tsc -p ../tsconfig.json","build:example":"vite build --config ../vite.config.ts"},"dependencies":{"@tracera/uniapp":"workspace:^"}}

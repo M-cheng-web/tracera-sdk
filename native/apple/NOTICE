@@ -1,0 +1,38 @@
+Tracera Apple SDK
+Copyright 2026 Tracera contributors
+
+This product includes software developed by third parties:
+
+1. KSCrash (v2.6.1)
+   Source: https://github.com/kstenerud/KSCrash (tag 2.6.1)
+   Location: Sources/CTraceraCrash/KSCrash/
+   Copyright (c) 2012 Karl Stenerud. All rights reserved.
+   Portions Copyright (c) 2019 YANDEX LLC. All rights reserved.
+   License: MIT License
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+   THE SOFTWARE.
+
+2. Apple Mach-O utility portions inside KSCrash (KSMach-O.c)
+   Location: Sources/CTraceraCrash/KSCrash/RecordingCore/KSMach-O.c
+   (derived from Apple cctools / xnu headers referenced by upstream KSCrash)
+   Copyright (c) 1999-2010 Apple Inc. All rights reserved.
+   License: Apple Public Source License (APSL) Version 2.0
+   Local full text: LICENSE-APSL-2.0
+   Official URL: https://opensource.apple.com/license/apsl/
+   Upstream source: https://github.com/kstenerud/KSCrash (tag 2.6.1)

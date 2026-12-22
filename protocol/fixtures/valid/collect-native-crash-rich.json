@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "tracera-apple",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "ios",
+    "sessionId": "session-rich-native",
+    "clientId": "client-rich-native",
+    "build": {
+      "applicationId": "io.tracera.demo",
+      "applicationVersion": "1.2.0",
+      "buildNumber": "120",
+      "nativeArchitecture": "arm64"
+    }
+  },
+  "events": [
+    {
+      "eventId": "event-rich-native-crash",
+      "timestamp": 1800000000000,
+      "type": "error",
+      "name": "native_crash",
+      "viewId": "view-checkout-1",
+      "route": "CheckoutViewController",
+      "pageIdentity": {
+        "key": "CheckoutViewController",
+        "name": "结算页"
+      },
+      "data": {
+        "severity": "fatal",
+        "errorName": "Signal11",
+        "message": "EXC_BAD_ACCESS",
+        "mechanism": "posix_signal",
+        "crashedThreadId": "main",
+        "fingerprint": ["native-checkout-crash", "Signal11"],
+        "breadcrumbs": [
+          {
+            "timestamp": 1799999999000,
+            "category": "navigation",
+            "message": "CheckoutViewController",
+            "level": "info",
+            "data": { "from": "CartViewController" }
+          }
+        ],
+        "binaryImages": [
+          { "imageId": "img-0", "arch": "arm64", "name": "DemoApp", "loadAddress": "0x100000000", "sizeBytes": 4096, "uuid": "00000000-0000-0000-0000-000000000000" },
+          { "imageId": "img-1", "arch": "arm64", "name": "UIKitCore", "loadAddress": "0x100100000", "sizeBytes": 4096, "uuid": "00000000-0000-0000-0000-000000000001" },
+          { "imageId": "img-2", "arch": "arm64", "name": "Foundation", "loadAddress": "0x100200000", "sizeBytes": 4096, "uuid": "00000000-0000-0000-0000-000000000002" },
+          { "imageId": "img-3", "arch": "arm64", "name": "CoreFoundation", "loadAddress": "0x100300000", "sizeBytes": 4096, "uuid": "00000000-0000-0000-0000-000000000003" },
+          { "imageId": "img-4", "arch": "arm64", "name": "libobjc", "loadAddress": "0x100400000", "sizeBytes": 4096, "uuid": "00000000-0000-0000-0000-000000000004" },
+          { "imageId": "img-5", "arch": "arm64", "name": "libdispatch", "loadAddress": "0x100500000", "sizeBytes": 4096, "uuid": "00000000-0000-0000-0000-000000000005" }
+        ],
+        "threads": [
+          {
+            "id": "main",
+            "name": "main",
+            "crashed": true,
+            "stack": "0 DemoApp 0x100004120 checkout + 16",
+            "frames": [
+              { "instructionAddress": "0x100004120", "imageId": "img-0", "symbol": "checkout", "file": "Checkout.swift", "line": 42, "inApp": true },
+              { "instructionAddress": "0x100004140", "imageId": "img-0", "symbol": "submitOrder", "file": "Checkout.swift", "line": 88, "inApp": true },
+              { "instructionAddress": "0x100004160", "imageId": "img-0", "symbol": "validateCart", "file": "Cart.swift", "line": 12, "inApp": true },
+              { "instructionAddress": "0x100004180", "imageId": "img-1", "symbol": "sendAction", "file": "UIKit.m", "line": 100, "inApp": false },
+              { "instructionAddress": "0x1000041a0", "imageId": "img-2", "symbol": "dispatch", "file": "NSRunLoop.m", "line": 200, "inApp": false },
+              { "instructionAddress": "0x1000041c0", "imageId": "img-3", "symbol": "runLoop", "file": "CFRunLoop.c", "line": 300, "inApp": false },
+              { "instructionAddress": "0x1000041e0", "imageId": "img-4", "symbol": "objc_msgSend", "file": "objc.s", "line": 10, "inApp": false },
+              { "instructionAddress": "0x100004200", "imageId": "img-5", "symbol": "queueInvoke", "file": "queue.c", "line": 50, "inApp": false }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

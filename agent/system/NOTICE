@@ -1,0 +1,14 @@
+Tracera Server Agent includes source derived from Beszel v0.19.0.
+
+Upstream: https://github.com/henrygd/beszel
+Commit: 180f21879e0eb1d2ac1421049027c97d6223bc39
+License: MIT (see LICENSE)
+
+Tracera modifications are distributed under the same MIT terms unless a
+separate file states otherwise.
+
+Customer archives and images also contain statically linked Go dependencies.
+The generated DEPENDENCIES.json lists their exact module versions and sums;
+licenses/ contains their copyright notices and license texts, including the
+Go standard library license. These files are generated from the pinned module
+sources and are required parts of every delivery.
