@@ -1,50 +1,126 @@
 # Tracera SDK
 
-Tracera SDK 是应用遥测 SDK、原生持久采集内核、Debug Artifact / Sourcemap CLI 与系统监控 Agent 的统一公开源码仓库。所有应用 SDK 只采集客观事实并遵守平台中立的 V2 公共协议（Tolerant Reader 双向宽容）；Web 与小程序使用 best-effort 发送，iOS 与 Android 原生侧使用严格 Receipt 驱动的有界持久 SQLite WAL Outbox。业务指标、License、服务端持久化、聚合和管理能力属于服务端。
+Tracera SDK 是 **Tracera** 自部署全栈监控平台的官方端侧开源仓库，统一维护 6 端应用遥测 SDK、4 平台 Go 主机监控 Agent、符号化与 CI 工具链、MCP 排障 Skills 与公开 V2 遥测协议。
 
-> 完整 6 端应用交付包含：`browser`（Web / H5 / 主流前端框架 / Electron Renderer）、`uniapp`、`wechat-miniapp`、`wechat-minigame`、`ios`（精简 MIT `KSCrash` + `PrivacyInfo.xcprivacy`）、`android`（精简 MIT `xCrash`，Docker NDK r28 实编 4 ABI 16KB 页对齐 AAR）；4 平台 Go 主机 Agent 包含 `linux-amd64`、`linux-arm64`、`darwin-arm64`、`windows-amd64`。准确能力边界与证据等级见[平台选择](./docs/platforms.md)。
+本项目同时服务两条定位清晰的路径：
 
-## 按任务开始
+1. **第一优先级 · 接入自部署 Tracera（推荐）**：以极简默认配置（`serverUrl + accessKey`）开箱即用，与 Tracera 服务端无缝衔接聚合指标、源码还原、Session 诊断、录屏/PageSpy 现场排查、统一告警与 AI 诊断闭环。
+2. **通用协议扩展 · 对接自建服务端（Custom Server）**：应用采集层完全基于平台中立的公开 Collect V2 协议与无 DOM 依赖的 `@tracera/protocol` 严格解析器。开发者可开启 `authentication: "custom"`，基于公开协议与符合性夹具编写自己的接收端，不被单一后端锁定（本仓库专注端侧采集、符号工具与线协议契约，不包含服务端持久化、聚合、Admin、PageSpy Relay、License 或 AI 能力）。
 
-| 目标 | 从这里开始 | 文档负责的内容 |
+> **当前阶段与交付方式**：仓库当前处于 `v1.0.0` 正式发布前的公开源码与审计阶段。本项目不发布到 npm Registry；正式离线交付 ZIP（6 端 SDK + 4 平台 Agent，每包均含自包含制品与配套 `SKILL.md`）将随 Tracera 1.0 同步发布于 [M-cheng-web/tracera-release](https://github.com/M-cheng-web/tracera-release)，当前也可直接在本仓库本地构建 `.tgz` 或离线候选包。
+
+---
+
+## 核心工程特性
+
+- **零宿主侵入与安全默认**：严守不篡改 `fetch`/`wx.request`/`uni.request` 返回值与 Promise 链、先比较再恢复（compare-before-restore）、公开 API 永不向宿主抛未捕获异常、JS Source Map `debugId` 在 SRI 与内容哈希之前注入；支持 `optOut: true` 隐私同意前静默启动与 `clearUser()` 跨标签页防串号会话轮换。
+- **严格有界与清晰边界**：事件体积、队列容量、面包屑（30 条）、录屏缓冲、自定义扩展与控制面响应全部设硬上限；单一主链路 `capture → context → beforeEvent → buffer → batch → transport`，不存在隐藏重试兜底或无界内存增长。
+- **按端区分真实可靠性模型**：Web、H5、UniApp 与微信小程序/小游戏采用轻量 best-effort 发送（支持常驻非卸载路径 ≥ 2 KiB Gzip 与 `429 Retry-After` 退避）；iOS（精简 MIT `KSCrash` + `PrivacyInfo.xcprivacy`）与 Android（精简 MIT `xCrash`，Docker NDK r28 实编 4 ABI 16KB 页对齐 AAR）采用严格四态 `deliveryReceipt` 驱动的 SQLite WAL 持久 Outbox。
+- **独立 Go 主机监控 Agent（`agent/system`）**：独立于应用 Collect 协议域，纯出站 HTTPS/WSS + 双 32 字节随机数 Ed25519 挑战 + 私有 CA + 双向宽容 1.x 协议，覆盖主机资源、Docker 容器脱敏实时日志与 OOM/异常退出崩溃遗言。
+
+---
+
+## 两条接入路径
+
+### 路径 1：接入自部署 Tracera（默认 / 第一优先级）
+
+在 Tracera Admin 创建应用并取得 `serverUrl + accessKey` 后，直接初始化对应端主包（全 Web 框架均直接使用 `@tracera/browser`，无需额外框架包装包）：
+
+```ts
+import { createTracera } from "@tracera/browser";
+
+const tracera = createTracera({
+  serverUrl: "https://tracera.example.com/api",
+  accessKey: "your-public-collect-key",
+  environment: "production",
+  appVersion: "1.0.0",
+});
+```
+
+### 路径 2：基于公开 V2 协议对接自建服务端（Custom Server）
+
+客户端关闭 Tracera 默认密钥校验并按需通过窄边界 Hook 附加认证头或 Beacon 扩展，服务端直接使用 `@tracera/protocol` 严格解析器验证并接纳输入：
+
+```ts
+// 客户端：显式切换 custom 认证模式
+import { createTracera } from "@tracera/browser";
+
+const tracera = createTracera({
+  serverUrl: "https://collector.example.com/api",
+  authentication: "custom",
+  requestExtensions: { deployment: "self-hosted" },
+  hooks: {
+    resolveRequestHeaders: ({ defaultHeaders }) => ({
+      ...defaultHeaders,
+      authorization: "Bearer <your-token>",
+    }),
+  },
+});
+```
+
+```ts
+// 服务端（Node.js）：使用 @tracera/protocol 严格解析与校验
+import { parseBeaconRequest, parseCollectRequest } from "@tracera/protocol";
+
+const batch = parseCollectRequest(await request.json());
+// 按自身持久化、鉴权与限流策略处理 batch.meta 与 batch.events
+```
+
+完整协议约束、Receipt/Artifact 边界与可运行参考实现见 [实现兼容服务端](./docs/server.md)、[examples/custom-server](./examples/custom-server) 与 [设计背景](./docs/design-principles.md)。
+
+---
+
+## 按任务导航
+
+| 目标 | 入口文档 | 负责内容 |
 | --- | --- | --- |
-| Web / H5 / Vue / React / Electron Renderer | [应用 SDK 开始使用](./docs/guide.md) | 安装、初始化、接入参数、`/api/collect-verify` 自检与生命周期 |
-| 框架组合与 UniApp / 微信小程序 / 微信小游戏 | [框架与运行时](./docs/frameworks.md) | 完整安装组合、宿主生命周期、路由与销毁 |
-| PageSpy 与录屏插件 | [插件](./docs/plugins.md) | 安装、启用、隐私、CSP 与资源边界 |
-| iOS / Android 原生接入与符号上传 | [原生接入](./docs/native.md) | SPM / AAR 接入、dSYM / ProGuard / ELF 符号上传 |
-| Linux、macOS 或 Windows 主机监控 | [系统 Agent](./agent/system/README.md) | 下载、安装、验证、能力前置条件、升级、卸载与排障 |
-| AI 编码助手只读 MCP 排障与用户追踪 | [tracera-fix](./skills/tracera-fix/SKILL.md) / [tracera-release-check](./skills/tracera-release-check/SKILL.md) / [tracera-user-trace](./skills/tracera-user-trace/SKILL.md) | Claude Code / Cursor / Codex 通过 PAT 连接 `POST /api/mcp` 定位线上异常、发版验收与单用户排查（严守三域默认隔离） |
-| 统一开发与 CI CLI | `tools/tracera-cli.mjs` | Source Map 上传（`symbols upload`）、CI 发版对比门禁（`release-check`）、接入探针（`verify`）与 MCP 一键初始化（`mcp init`） |
-| 选择端运行域与确认证据等级 | [平台选择](./docs/platforms.md) | 主应用包、5 运行域映射与不支持边界 |
+| 选择端运行域与确认证据等级 | [平台选择](./docs/platforms.md) | 6 端应用主包、5 运行域映射与实测/编译证据等级 |
+| Web / H5 / Vue / React / Electron Renderer | [应用 SDK 开始使用](./docs/guide.md) | 离线安装、初始化、采集策略、`/api/collect-verify` 自检与生命周期 |
+| 框架组合、UniApp 与微信小程序/小游戏 | [框架与运行时](./docs/frameworks.md) | 各框架路由/错误接线、`wrapRequest` 与销毁规范 |
+| PageSpy 与录屏插件 | [可选插件](./docs/plugins.md) | 按需 `client.use()` 安装、隐私脱敏、CSP 与字节预算 |
+| iOS / Android 原生接入与符号上传 | [原生可靠性与调试制品](./docs/native.md) | SPM / AAR 接入、SQLite Outbox、dSYM / ProGuard / ELF / Source Map 上传 |
+| 实现协议兼容自建服务端（Custom Server） | [实现兼容服务端](./docs/server.md) | `@tracera/protocol` 严格解析、Beacon/Artifact 边界与 `examples/custom-server` |
+| 线协议规范与完整 API 参考 | [协议 V2](./docs/protocol.md) / [Client API](./docs/api.md) | 完整 `TraceraOptions`、事件目录、限制与 `protocol/` 符合性夹具 |
+| 架构所有权与设计取舍 | [Pipeline 架构](./docs/architecture.md) / [设计背景](./docs/design-principles.md) | 主链路、Collector/插件边界与 Tracera 优先 / 可移植取舍 |
+| Linux / macOS / Windows 主机监控 | [系统 Agent](./agent/system/README.md) | 安装、验证、能力前置条件、无感升级、卸载与排障 |
+| AI 编码助手只读 MCP 排障与发版验收 | [tracera-fix](./skills/tracera-fix/SKILL.md) / [tracera-release-check](./skills/tracera-release-check/SKILL.md) / [tracera-user-trace](./skills/tracera-user-trace/SKILL.md) | Claude Code / Cursor / Codex 通过 PAT 接入 `POST /api/mcp` 定位线上问题与版本对比（严守三监控域默认隔离） |
+| 统一开发与 CI CLI | `tools/tracera-cli.mjs` | Source Map 上传（`symbols upload`）、CI 发版对比（`release-check`）、探针（`verify`）与 MCP 初始化（`mcp init`） |
 
-正常接入自部署 Tracera 时，先在 Admin 创建应用或主机取得 `serverUrl + accessKey`（及可选符号密钥 `sym_...`），再选择上表唯一对应的端侧路径。Admin 展示服务端实际收到的事实；本仓库负责端侧接入与能力边界。
+完整纯 Markdown 文档目录见 [docs/index.md](./docs/index.md)。
+
+---
 
 ## 包与制品目录
 
-- `@tracera/protocol`：共享 V2 Schema、事件目录、限制与符合性 Fixture
-- `@tracera/browser`：Web / H5 / 主流浏览器框架与 Electron Renderer 零侵入运行时
-- `@tracera/plugin-page-spy`：按需加载的 PageSpy 远程调试插件（仅限 `admin`）
-- `@tracera/plugin-record-screen`：按需加载的压缩录屏插件（默认关闭 Canvas 劫持）
-- `@tracera/uniapp`：UniApp 多端适配包（按 H5/小程序/App 分别建应用隔离基线）
-- `@tracera/wechat-miniapp`：微信小程序与微信小游戏运行时（复用内部 `miniapp-core`）
-- `native/apple`：Swift Package / CocoaPods 产品 `Tracera`（内置精简 MIT `KSCrash`）
-- `native/android`：Maven `io.tracera:tracera-android`（内置精简 MIT `xCrash`、4 ABI 16KB 对齐 AAR）
-- `tools/tracera-cli.mjs`、`tools/tracera-sourcemaps.mjs` & `cli/artifacts`：统一 Node 开发/CI CLI、SRI 兼容 Sourcemap `debugId` 注入与 200 MiB 原生符号上传工具
-- `agent/system`：4 平台 Go 主机监控 Agent `tracera-agent`（独立协议域，纯出站 HTTPS/WSS + 私有 CA + 双向宽容）
+- `@tracera/protocol`（`packages/protocol`）& `protocol/`：无 DOM 依赖的 V2 严格解析器、JSON Schema、事件目录、限制与语言中立符合性 Fixture
+- `@tracera/browser`（`packages/browser`）：Web / H5 / 主流前端框架与 Electron Renderer 零侵入运行时
+- `@tracera/plugin-page-spy`（`packages/plugin-page-spy`）：按需动态加载的 PageSpy 远程调试插件（内置默认脱敏）
+- `@tracera/plugin-record-screen`（`packages/plugin-record-screen`）：按需加载的压缩录屏插件（默认关闭 Canvas 劫持）
+- `@tracera/uniapp`（`packages/uniapp`）：UniApp 多端适配包（按编译目标映射真实运行域）
+- `@tracera/wechat-miniapp`（`packages/wechat-miniapp`）：原生微信小程序（`createTraceraWeChatMiniApp`）与微信小游戏（`createTraceraWeChatMiniGame`）运行时
+- `native/apple`：Swift Package / CocoaPods 产品 `Tracera`（内置精简 MIT `KSCrash`、`PrivacyInfo.xcprivacy` 与 `LICENSE-APSL-2.0`）
+- `native/android`：Maven `io.tracera:tracera-android`（内置精简 MIT `xCrash`、4 ABI 16KB 页对齐 AAR）
+- `tools/tracera-cli.mjs`、`tools/tracera-sourcemaps.mjs` & `cli/artifacts`：零依赖 Node 开发/CI CLI、SRI 兼容 Sourcemap `debugId` 插件与静态 Go 原生符号上传工具（最高 200 MiB）
+- `agent/system`：4 平台 Go 主机监控 Agent `tracera-agent`（`linux-amd64`、`linux-arm64`、`darwin-arm64`、`windows-amd64`）
+- `skills/`：5 个规范 Skill 模板（`application-sdk`、`system-agent`、`tracera-fix`、`tracera-release-check`、`tracera-user-trace`）
 
-完整文档位于 [docs/](./docs/index.md)（纯 Markdown 源码权威，供仓库原生阅读并由 Tracera 官网与站内 AI 知识库统一消费）。日常验证使用 `pnpm check:js` 与 `pnpm agent:test`；正式交付打包遵循[发布手册](./docs/releasing.md)。
+---
 
-`skills/` 保存 `application-sdk`、`system-agent`、`tracera-fix`、`tracera-release-check` 与 `tracera-user-trace` 五个规范 Skill 模板（三个 MCP 排障 Skill 均严守前端/主机/指标与日志三监控域默认隔离边界）。构建器按具体 SDK 运行端或 Agent OS/架构生成专属 `SKILL.md`，并与唯一离线自包含制品组成恰好 2 个文件的客户交付 ZIP（6 SDK ZIP + 4 Agent ZIP）。
+## 独立构建、验证与本地示例
 
-## 独立验证与本地联调示例
-
-本仓库全部 JS/TS 包、协议校验与 Go 系统 Agent 均可独立构建和验证，不依赖服务端私有仓库：
+环境要求：Node.js `22.x`（推荐 `22.23.1`，见 `.nvmrc`）、pnpm `10.28.2`，运行 Go 测试需本地 Go `1.27.5` 或 Docker。全部 JS/TS 包、协议校验、示例与 Go 模块均可完全脱离闭源服务端仓库独立构建和验证：
 
 ```bash
-pnpm check:js
-pnpm agent:test
+pnpm install --frozen-lockfile
+pnpm check:js      # 安全审计、版本校验、Lint、Typecheck、构建、单测、三浏览器/示例/Electron 测试、确定性打包与体积校验
+pnpm agent:test    # Go 主机监控 Agent 测试
+pnpm artifacts:test # Go 原生符号 CLI 测试
 ```
 
-如需运行全栈本地联调示例（默认指向 `http://127.0.0.1:7010/api`），请先启动 Tracera 服务端，再在本仓库运行 `pnpm dev`，完整地址与操作顺序见[本地示例](./docs/examples.md)。
+如需本地产出离线 `.tgz` 或目标交付 ZIP，可执行 `pnpm pack:candidate` 或遵循[发布手册](./docs/releasing.md)。如需运行全栈本地联调示例（默认指向 `http://127.0.0.1:7010/api`），请先启动 Tracera 或协议兼容服务端，再运行 `pnpm dev`，详见[本地示例](./docs/examples.md)。
 
-除 [NOTICE](./NOTICE)、[native/apple/NOTICE](./native/apple/NOTICE)（含 [LICENSE-APSL-2.0](./native/apple/LICENSE-APSL-2.0)）与 [native/android/NOTICE](./native/android/NOTICE) 中列明的第三方开源组件（含 MIT 与 Apple APSL-2.0 归属声明）外，本项目采用 [Apache-2.0 License](./LICENSE)。
+---
+
+## 许可与第三方归属
+
+除 [NOTICE](./NOTICE)、[native/apple/NOTICE](./native/apple/NOTICE)（含 [LICENSE-APSL-2.0](./native/apple/LICENSE-APSL-2.0)）与 [native/android/NOTICE](./native/android/NOTICE) 中列明的第三方开源组件（含 MIT 与 Apple APSL-2.0 归属声明）外，本项目采用 [Apache-2.0 License](./LICENSE)。安全漏洞披露请遵循 [SECURITY.md](./SECURITY.md)。

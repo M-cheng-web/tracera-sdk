@@ -17,9 +17,5 @@
     "setting": { "urlCheck": false, "es6": true, "minified": true },
     "usingComponents": true
   },
-  "mp-alipay": {
-    "component2": true,
-    "enableAppxNg": true
-  },
   "vueVersion": "3"
 }

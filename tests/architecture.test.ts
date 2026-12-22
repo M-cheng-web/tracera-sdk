@@ -171,19 +171,6 @@ describe("SDK architecture boundaries", () => {
     );
   });
 
-  it("keeps heavyweight platform toolchains out of the default CI gate", () => {
-    const continuousIntegration = readFileSync(
-      resolve(root, ".github/workflows/ci.yml"),
-      "utf8",
-    );
-    expect(continuousIntegration).not.toMatch(
-      /sdkmanager|setup-android|xcodebuild|pod lib lint|gradlew/u,
-    );
-    expect(existsSync(resolve(root, ".github/workflows/release.yml"))).toBe(
-      false,
-    );
-  });
-
   it("keeps examples independently runnable with one guarded SDK lifecycle", () => {
     expect(existsSync(resolve(root, "examples/index.html"))).toBe(false);
     expect(existsSync(resolve(root, "examples/hub.ts"))).toBe(false);

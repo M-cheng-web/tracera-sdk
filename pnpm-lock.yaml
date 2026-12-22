@@ -126,9 +126,6 @@ importers:
       '@dcloudio/uni-h5':
         specifier: 3.0.0-5030420261028001
         version: 3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)(vite@6.4.6(@types/node@24.19.4)(sass@1.107.1)(terser@5.51.4))(vue@3.5.46(typescript@5.9.3))
-      '@dcloudio/uni-mp-alipay':
-        specifier: 3.0.0-5030420261028001
-        version: 3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)
       '@dcloudio/uni-mp-weixin':
         specifier: 3.0.0-5030420261028001
         version: 3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)
@@ -992,9 +989,6 @@ packages:
 
   '@dcloudio/uni-i18n@3.0.0-5030420261028001':
     resolution: {integrity: sha512-25GymRpeIfFwYRr7WSUzmQ2BGsuEUis3iKXjKfEM6EWUuT/GD6wLvINT+z5dzpt0QtCwgpDcjrKtHE2SNe5ILQ==}
-
-  '@dcloudio/uni-mp-alipay@3.0.0-5030420261028001':
-    resolution: {integrity: sha512-b1x4M4JmdcLXO8Qox7Sz9FbiOV3m1zIcn/vX5kSicOLNYU1JCrWrKc+rMALCRaJ+vOfip3Ike/up5de88nYdiA==}
 
   '@dcloudio/uni-mp-compiler@3.0.0-5030420261028001':
     resolution: {integrity: sha512-vGdL2ivQ47n48kVcaZfyCb0PMPqZLJLxIgXUZ64v3pfLazIYQCB+DKSxl3JKixu5lti8tyFzyPGYkmW0H/Df5A==}
@@ -5649,25 +5643,6 @@ snapshots:
       - vue
 
   '@dcloudio/uni-i18n@3.0.0-5030420261028001': {}
-
-  '@dcloudio/uni-mp-alipay@3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)':
-    dependencies:
-      '@dcloudio/uni-cli-shared': 3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)
-      '@dcloudio/uni-mp-compiler': 3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)
-      '@dcloudio/uni-mp-vite': 3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)
-      '@dcloudio/uni-mp-vue': 3.0.0-5030420261028001
-      '@dcloudio/uni-shared': 3.0.0-5030420261028001
-      '@vue/compiler-core': 3.4.21
-      '@vue/shared': 3.4.21
-      jimp: 0.10.3
-    transitivePeerDependencies:
-      - '@nuxt/kit'
-      - '@vueuse/core'
-      - debug
-      - postcss
-      - rollup
-      - supports-color
-      - ts-node
 
   '@dcloudio/uni-mp-compiler@3.0.0-5030420261028001(postcss@8.5.34)(rollup@4.69.1)':
     dependencies:

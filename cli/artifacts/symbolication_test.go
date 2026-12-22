@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,9 @@ io.tracera.fixture.CrashFixture -> a:
 }
 
 func TestAndroidNativeSymbolsRestoreKnownFunctionFileAndLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("ELF symbolication fixture requires a non-Windows ELF toolchain")
+	}
 	for _, tool := range []string{"gcc", "nm", "addr2line"} {
 		if _, err := exec.LookPath(tool); err != nil { t.Skipf("%s is unavailable", tool) }
 	}
