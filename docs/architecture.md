@@ -20,7 +20,7 @@ Browser 使用 TypeScript Web Pipeline。UniApp 与微信小程序/小游戏使�
 | Apple 原生 Core | `native/apple` | Swift 与 Objective-C iOS | Swift Package/CocoaPods、静态 KSCrash/C Signal Record、持久 Outbox、Receipt、Lifecycle/Network/Hang 集成 |
 | Android 原生 Core | `native/android` | Kotlin 与 Java Android | 16 KB 页对齐 Maven AAR、Java/C++ Crash、ANR、Lifecycle/OkHttp 与持久 Outbox |
 | JS Source Map 注入与上传库 | `tools/tracera-sourcemaps.mjs` | Vite、Rollup、Webpack、esbuild 与 `tools/tracera-cli.mjs` | SRI 与 chunk 哈希前注入配对 `debugId`、清单输出、流式 ZIP 上传与回执后 `.map` 剥离 |
-| 统一 Node 开发与 CI CLI | `tools/tracera-cli.mjs` | 前端/小程序 CI、开发者本机与 AI IDE | JS Source Map 上传（`symbols upload`）、CI 发版门禁（`release-check`）、接入探针（`verify`）与 MCP 初始化（`mcp init`）；分工边界见[原生可靠性与调试制品](/native) |
+| 统一 Node 开发与 CI CLI | `tools/tracera-cli.mjs` | 前端/小程序 CI、开发者本机与 AI IDE | JS Source Map 上传（`symbols upload`）、CI 发版门禁（`release-check`）、接入探针（`verify`）与 MCP 初始化（`mcp init`）；分工边界见[原生可靠性与调试制品](./native.md) |
 | 原生 Debug Artifact CLI（`tracera-artifacts`） | `cli/artifacts` | Xcode、Gradle Build 与原生 CI Runner | 静态 Go 二进制，凭 `TRACERA_SYMBOL_KEY` 执行最高 200 MiB 原生符号 Manifest 打包与无总超时流式上传 |
 | 异步请求归因 | 运行时专属 HTTP Collector 与 `packages/internal-core` Snapshot | Browser、UniApp 与微信小程序 | 请求开始时间、View、Session、User 与策略在完成前保持冻结；定向单元及浏览器测试 |
 | Web 框架宿主 | `@tracera/browser` 公共 API 与示例 | Vue 2/3、React、Nuxt、Next、Angular、Svelte 与 Electron Renderer | 无独立框架包装包；示例构建与 Chromium 运行测试 |

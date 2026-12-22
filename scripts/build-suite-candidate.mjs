@@ -29,7 +29,6 @@ run("pnpm", ["pack:candidate"]);
 run("pnpm", ["agent:dist"]);
 run("pnpm", ["native:candidate"]);
 run("pnpm", ["artifacts:dist"]);
-run("pnpm", ["docs:build"]);
 run("pnpm", ["delivery:assemble"]);
 
 const output = path.join(root, ".artifacts", "suite");
@@ -123,16 +122,6 @@ try {
       name: "tracera-artifacts",
     });
   }
-  const docsArchive = path.join(stage, `tracera-sdk-docs-${version}.tar.gz`);
-  run("tar", ["-C", "docs/.vitepress/dist", "-czf", docsArchive, "."]);
-  entries.push({
-    kind: "docs",
-    name: "public-docs",
-    file: path.basename(docsArchive),
-    version,
-    bytes: fs.statSync(docsArchive).size,
-    sha256: sha256(docsArchive),
-  });
   add(path.join(root, "LICENSE"), "LICENSE", { kind: "license", name: "suite" });
   add(path.join(root, "NOTICE"), "NOTICE", { kind: "notice", name: "suite" });
 

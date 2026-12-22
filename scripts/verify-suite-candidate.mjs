@@ -241,7 +241,6 @@ for (const [kind, expected] of Object.entries({
   "build-integration": 2,
   "delivery-sdk": 6,
   "delivery-agent": 4,
-  docs: 1,
   license: 1,
   notice: 1,
 })) {

@@ -1,6 +1,6 @@
 # 只选择一个主应用包
 
-正常使用 Tracera 时，先在 Admin 创建应用或主机并取得 `serverUrl + accessKey`。Tracera 1.0 提供 **6 个官方应用端目标**，请按真实运行端选择下表唯一对应的主包，再进入[应用 SDK 开始使用](/guide)或[框架与运行时](/frameworks)；主机监控不使用应用包，直接进入[系统 Agent 文档](https://github.com/M-cheng-web/tracera-sdk/blob/main/agent/system/README.md)。
+正常使用 Tracera 时，先在 Admin 创建应用或主机并取得 `serverUrl + accessKey`。Tracera 1.0 提供 **6 个官方应用端目标**，请按真实运行端选择下表唯一对应的主包，再进入[应用 SDK 开始使用](./guide.md)或[框架与运行时](./frameworks.md)；主机监控不使用应用包，直接进入[系统 Agent 文档](../agent/system/README.md)。
 
 ## 当前证据等级
 

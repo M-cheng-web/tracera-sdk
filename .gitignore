@@ -3,8 +3,6 @@ packages/*/LICENSE
 packages/*/NOTICE
 dist/
 coverage/
-docs/.vitepress/dist/
-docs/.vitepress/cache/
 /artifacts/
 .artifacts/
 .build/

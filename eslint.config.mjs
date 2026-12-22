@@ -10,7 +10,6 @@ export default tseslint.config(
       "examples/next/next-env.d.ts",
       "**/.nuxt/**",
       "**/.output/**",
-      "docs/.vitepress/**",
       ".artifacts/**",
       "test-results/**",
       "playwright-report/**",

@@ -15,7 +15,7 @@ Tracera SDK 当前不发布到 npm Registry。根 `VERSION` 与同级 `tracera`�
    SHA-256，并把每个 JavaScript tarball 放进全新临时项目，以 npm offline 模式实际安装；
    Browser 与 Node 协议包还会执行模块导入。
 4. 运行 `pnpm suite:candidate` 生成内部汇总候选。它除目标 ZIP 外还保留发布构建所需的
-   npm、原生、Artifact CLI、系统 Agent、公共文档和统一 manifest；该 Suite 不是客户
+   npm、原生、Artifact CLI、系统 Agent 与统一 manifest；该 Suite 不是客户
    GitHub Release 下载项。
 5. 使用 `pnpm suite:verify -- <candidate-directory>` 再次校验版本、revision、dirty
    事实、文件清单与 SHA-256。Dirty 允许用于 Candidate，但必须进入制品证据。

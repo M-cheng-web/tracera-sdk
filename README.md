@@ -32,7 +32,7 @@ Tracera SDK 是应用遥测 SDK、原生持久采集内核、Debug Artifact / So
 - `tools/tracera-cli.mjs`、`tools/tracera-sourcemaps.mjs` & `cli/artifacts`：统一 Node 开发/CI CLI、SRI 兼容 Sourcemap `debugId` 注入与 200 MiB 原生符号上传工具
 - `agent/system`：4 平台 Go 主机监控 Agent `tracera-agent`（独立协议域，纯出站 HTTPS/WSS + 私有 CA + 双向宽容）
 
-完整文档位于 `docs/`，本地运行 `pnpm docs:dev`。日常验证使用 `pnpm check:js` 与 `pnpm agent:test`；正式交付打包遵循[发布手册](./docs/releasing.md)。
+完整文档位于 [docs/](./docs/index.md)（纯 Markdown 源码权威，供仓库原生阅读并由 Tracera 官网与站内 AI 知识库统一消费）。日常验证使用 `pnpm check:js` 与 `pnpm agent:test`；正式交付打包遵循[发布手册](./docs/releasing.md)。
 
 `skills/` 保存 `application-sdk`、`system-agent`、`tracera-fix`、`tracera-release-check` 与 `tracera-user-trace` 五个规范 Skill 模板（三个 MCP 排障 Skill 均严守前端/主机/指标与日志三监控域默认隔离边界）。构建器按具体 SDK 运行端或 Agent OS/架构生成专属 `SKILL.md`，并与唯一离线自包含制品组成恰好 2 个文件的客户交付 ZIP（6 SDK ZIP + 4 Agent ZIP）。
 

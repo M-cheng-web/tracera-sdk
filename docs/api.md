@@ -345,7 +345,7 @@ Browser Core 最多读取 64 KiB 控制响应，只接收严格、未过期且 R
 
 - **只读校验探针 `POST {serverUrl}/collect-verify`**：使用与 Collect 相同的 `x-tracera-access-key` 和 V2 Payload 验证接入配置，返回 `{ ok, authOk, licenseState, protocolErrors, capabilityIssues }`，零写库、零配额、零拒收缓存污染。
 - **小程序 / UniApp 只读宿主 `wrapRequest`**：在 `@tracera/wechat-miniapp` 与 `@tracera/uniapp` 中，当宿主冻结 `wx.request` 或 `uni.request` 时，`client.getStatus().requestInstrumentation` 为 `"readonly_host"` 并上报 `"READONLY_HOST"` 诊断；业务方可使用 `client.wrapRequest(fn)` 或顶层 `wrapRequest(client, fn)` 显式包装业务请求函数。
-- **统一开发与 CI CLI（`tools/tracera-cli.mjs`）**：收口 Web/小程序 Source Map 上传（`symbols upload`）、CI 发版对比门禁（`release-check`，基于 `TRACERA_PAT` 调用只读 CI 对比接口）、接入探针（`verify`）与 MCP 配置初始化（`mcp init`，支持生成 Claude/Cursor/Codex 配置并安装 Skills）。原生 iOS dSYM / Android ELF / ProGuard 大符号归档（最高 200 MiB 流式上传）继续使用专用 Go 二进制 `tracera-artifacts`，完整分工对比见[原生可靠性与调试制品](/native)。
+- **统一开发与 CI CLI（`tools/tracera-cli.mjs`）**：收口 Web/小程序 Source Map 上传（`symbols upload`）、CI 发版对比门禁（`release-check`，基于 `TRACERA_PAT` 调用只读 CI 对比接口）、接入探针（`verify`）与 MCP 配置初始化（`mcp init`，支持生成 Claude/Cursor/Codex 配置并安装 Skills）。原生 iOS dSYM / Android ELF / ProGuard 大符号归档（最高 200 MiB 流式上传）继续使用专用 Go 二进制 `tracera-artifacts`，完整分工对比见[原生可靠性与调试制品](./native.md)。
 - **Source Map 注入与符号上传（`tools/tracera-sourcemaps.mjs`）**：提供零依赖的 Vite / Rollup / Webpack / esbuild 插件，在 chunk 哈希与 SRI 计算前成对注入 `debugId` 并输出 `tracera-debug-id-manifest.json`，再由 CLI 凭 `TRACERA_SYMBOL_KEY`（`sym_...`）上传并在收到不可变回执后剥离公开 `.map`。
 
 ## 页面标识与名称

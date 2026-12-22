@@ -4,10 +4,10 @@
 
 1. 在 Admin 新增接入应用，并选择与真实运行端一致的应用类型。
 2. 在应用详情取得 `serverUrl + accessKey`（如需上传 Source Map，再申请项目级 `TRACERA_SYMBOL_KEY` `sym_...`）。
-3. 按本页初始化 `@tracera/browser`；各 Web 框架路由与错误接入、以及 UniApp 请继续阅读[框架与运行时](/frameworks)。
+3. 按本页初始化 `@tracera/browser`；各 Web 框架路由与错误接入、以及 UniApp 请继续阅读[框架与运行时](./frameworks.md)。
 4. 可先通过 `POST {serverUrl}/collect-verify` 验证连通性、认证与能力边界（零落库、零配额消耗），再在真实应用中产生访问或错误，返回 Admin 确认服务端已经出现首批事实。
 
-如果目标是系统主机，不要安装应用 SDK，请改用[系统 Agent](https://github.com/M-cheng-web/tracera-sdk/blob/main/agent/system/README.md)。
+如果目标是系统主机，不要安装应用 SDK，请改用[系统 Agent](../agent/system/README.md)。
 
 ## 安装 Browser SDK
 
@@ -36,7 +36,7 @@ const tracera = createTracera({
 });
 ```
 
-在 Vue 2/3、React、Nuxt、Next、Angular、Svelte 与 Electron Renderer 中，均直接安装 `@tracera/browser` 作为唯一采集 Core，无需额外框架包装包。不要同时初始化两个主 Client。完整路由与错误接线配方见[框架与运行时](/frameworks)。
+在 Vue 2/3、React、Nuxt、Next、Angular、Svelte 与 Electron Renderer 中，均直接安装 `@tracera/browser` 作为唯一采集 Core，无需额外框架包装包。不要同时初始化两个主 Client。完整路由与错误接线配方见[框架与运行时](./frameworks.md)。
 
 `serverUrl` 是绝对 HTTP(S) 服务地址，可带或不带末尾 `/api`（SDK 会自动规范化为 `.../api`）。带凭据、Query String 或 Fragment 的地址会被拒绝。对于 `https://host/base` 或 `https://host/base/api`，Collect 地址是 `https://host/base/api/collect`，连通性探针地址是 `https://host/base/api/collect-verify`，符号上传票据地址是 `https://host/base/api/symbols/upload-tickets`，PageSpy Client 地址是 `https://host/base/tracera/pagespy-client/`。
 
@@ -107,7 +107,7 @@ await tracera.destroy();
 ## 接入自检与 Source Map 符号化
 
 - **只读探针 `POST {serverUrl}/collect-verify`**：在正式上报前，可用与 Collect 相同的 `x-tracera-access-key` 和规范 V2 Payload 调用 `POST {serverUrl}/collect-verify`。接口独立于 `/api/collect` 前缀且支持 CORS，返回 `{ ok, authOk, licenseState, protocolErrors, capabilityIssues }`，零写库、零配额消耗，也不污染真实拒收缓存。
-- **JS Source Map 与 SRI 安全钩子**：使用仓库内置的零依赖工具 `tools/tracera-sourcemaps.mjs`（支持 Vite、Rollup、Webpack、esbuild）在 `generateBundle` / `processAssets` 阶段、chunk 哈希与 SRI 计算**之前**成对注入确定性 `debugId` 到 JS Bundle（`globalThis.__TRACERA_DEBUG_IDS__` 与 `//# debugId=<uuid>`）与 `.map` 文件，并输出 `tracera-debug-id-manifest.json`。CI 中凭项目级 `TRACERA_SYMBOL_KEY`（`sym_...`）运行 CLI 上传并在收到不可变回执后再剥离公开 `.map`，详情见[原生可靠性与调试制品](/native)。
+- **JS Source Map 与 SRI 安全钩子**：使用仓库内置的零依赖工具 `tools/tracera-sourcemaps.mjs`（支持 Vite、Rollup、Webpack、esbuild）在 `generateBundle` / `processAssets` 阶段、chunk 哈希与 SRI 计算**之前**成对注入确定性 `debugId` 到 JS Bundle（`globalThis.__TRACERA_DEBUG_IDS__` 与 `//# debugId=<uuid>`）与 `.map` 文件，并输出 `tracera-debug-id-manifest.json`。CI 中凭项目级 `TRACERA_SYMBOL_KEY`（`sym_...`）运行 CLI 上传并在收到不可变回执后再剥离公开 `.map`，详情见[原生可靠性与调试制品](./native.md)。
 
 ## 自部署 Tracera
 
@@ -119,4 +119,4 @@ await tracera.destroy();
 
 ## 自定义服务端
 
-设置 `authentication: "custom"`，在接收端安装 `@tracera/protocol`，并用导出的严格解析器处理每个输入。Custom Server 不需要伪造 Tracera Access Key。只有服务需要 Bearer 或自定义 Header 时才使用 `resolveRequestHeaders`；只有同时接收页面退出 Beacon 时才使用 `beforeBeacon`。服务可以按自身策略接收、聚合或拒绝；如果实现插件控制，必须使用严格 Control Envelope。参见 [Client API](/api) 与[服务端实现](/server)。不得静默移除未知字段或接收旧协议 Payload。
+设置 `authentication: "custom"`，在接收端安装 `@tracera/protocol`，并用导出的严格解析器处理每个输入。Custom Server 不需要伪造 Tracera Access Key。只有服务需要 Bearer 或自定义 Header 时才使用 `resolveRequestHeaders`；只有同时接收页面退出 Beacon 时才使用 `beforeBeacon`。服务可以按自身策略接收、聚合或拒绝；如果实现插件控制，必须使用严格 Control Envelope。参见 [Client API](./api.md) 与[服务端实现](./server.md)。不得静默移除未知字段或接收旧协议 Payload。
