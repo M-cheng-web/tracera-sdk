@@ -5,8 +5,10 @@ import {
   SDK_VERSION,
   SessionManager,
   TelemetryPipeline,
+  boundErrorCandidate,
   capturePageIdentity,
   classifyUserTransition,
+  collectionPolicyCacheKey,
   randomId,
   safeMessage,
   stripControlChars,
@@ -28,7 +30,10 @@ import {
   strictText,
   tryPatchHostMethod,
 } from "./helpers";
-import { installMiniAppIntegrations } from "./integrations";
+import {
+  BACKGROUND_FLUSH_BUDGET_MS,
+  installMiniAppIntegrations,
+} from "./integrations";
 import { normalizeMiniAppOptions } from "./options";
 import { MiniAppPolicyController } from "./policy";
 import {
@@ -44,6 +49,7 @@ import type {
 
 export * from "./types";
 export {
+  BACKGROUND_FLUSH_BUDGET_MS,
   TRACERA_RUNTIME_PLATFORM,
   createMiniAppRequestWrapper,
   installMiniAppIntegrations,
@@ -96,6 +102,15 @@ export function createMiniAppCore(
     () => {
       revision += 1;
     },
+    {
+      key: collectionPolicyCacheKey({
+        serverUrl: resolved.routes.serverUrl,
+        ...(resolved.accessKey ? { accessKey: resolved.accessKey } : {}),
+      }),
+      getItem: (key) => options.adapter.getStorage?.(key),
+      setItem: (key, value) => options.adapter.setStorage?.(key, value),
+      isEnabled: () => !optedOut,
+    },
   );
   const session = new SessionManager({
     storageKeyPrefix: SESSION_STORAGE_KEY_PREFIX,
@@ -105,6 +120,7 @@ export function createMiniAppCore(
     idPattern: MINIAPP_SESSION_ID_PATTERN,
     ...(resolved.sessionStorage ? { storage: resolved.sessionStorage } : {}),
     optedOut,
+    ...(userId === undefined ? {} : { initialUserId: userId }),
     getDetailSessionSampleRate: () => policy.effective.detailSessionSampleRate,
   });
 
@@ -186,7 +202,11 @@ export function createMiniAppCore(
     shouldReadControl: () => true,
   });
 
-  const timer = setInterval(() => void pipeline.flush(), resolved.flushIntervalMs);
+  const deliver = async (budgetMs?: number): Promise<void> => {
+    if (optedOut) return;
+    await pipeline.flush(budgetMs === undefined ? {} : { budgetMs });
+  };
+  const timer = setInterval(() => void deliver(), resolved.flushIntervalMs);
   activeRuntimes.add(options.adapter.runtime);
 
   const emit = (
@@ -211,14 +231,15 @@ export function createMiniAppCore(
     if (!filtered.allowed) {
       return { status: "dropped", reason: filtered.reason };
     }
+    const candidate = {
+      type,
+      name,
+      data: filtered.data,
+      ...(occurredAt === undefined ? {} : { occurredAt }),
+      ...(attributes === undefined ? {} : { attributes }),
+    };
     return pipeline.emit(
-      {
-        type,
-        name,
-        data: filtered.data,
-        ...(occurredAt === undefined ? {} : { occurredAt }),
-        ...(attributes === undefined ? {} : { attributes }),
-      },
+      type === "error" ? boundErrorCandidate(candidate) : candidate,
       frozenContext,
     );
   };
@@ -249,6 +270,9 @@ export function createMiniAppCore(
     return result;
   };
 
+  // Entering a page after a long idle starts the new Session on that page.
+  let enteringPage = false;
+
   const rotateSession = (at: number, onBeforeNewSession?: () => void) => {
     if (session.isRotating || destroyed) return;
     let route: string | undefined;
@@ -260,12 +284,12 @@ export function createMiniAppCore(
         pageIdentity = view?.pageIdentity;
         viewWasVisible = view?.visibleStartedAt !== null;
         if (view) pageHide("session_reset", logicalEndAt);
-        void pipeline.flush();
+        void deliver();
         onBeforeNewSession?.();
       },
       afterRotate: (_state, now) => {
         revision += 1;
-        if (route) {
+        if (route && !enteringPage) {
           view = {
             id: randomId("view"),
             route,
@@ -296,18 +320,23 @@ export function createMiniAppCore(
       user === null || user.name === undefined
         ? undefined
         : strictText(user.name, "user.name");
-    if (classifyUserTransition(userId, nextUserId).shouldRotateSession) {
+    if (
+      classifyUserTransition(userId, nextUserId).shouldRotateSession ||
+      (nextUserId !== undefined && session.belongsToOtherUser(nextUserId))
+    ) {
       rotateSession(Date.now(), () => {
         userId = nextUserId;
         userName = nextUserName;
+        session.setUser(nextUserId);
         breadcrumbs.clear();
         errorRateLimiter.reset();
       });
       return;
     }
-    void pipeline.flush();
+    void deliver();
     userId = nextUserId;
     userName = nextUserName;
+    if (nextUserId !== undefined) session.setUser(nextUserId);
     revision += 1;
   };
 
@@ -368,6 +397,12 @@ export function createMiniAppCore(
       } catch (error) {
         diagnostics.record("INVALID_INPUT", safeMessage(error));
         return { status: "rejected", reason: "invalid_input" };
+      }
+      enteringPage = true;
+      try {
+        if (!session.isRotating) ensureSession(Date.now());
+      } finally {
+        enteringPage = false;
       }
       if (view) pageHide("navigation", occurredAt);
       const resolvedPageIdentity = (() => {
@@ -454,7 +489,11 @@ export function createMiniAppCore(
     },
     addBreadcrumb(input) {
       if (destroyed || optedOut) return;
-      breadcrumbs.push(input);
+      try {
+        breadcrumbs.push(input);
+      } catch (error) {
+        diagnostics.record("INVALID_INPUT", safeMessage(error));
+      }
     },
     reportJavaScriptError(error, attributes, severity = "error") {
       return emit(
@@ -593,12 +632,14 @@ export function createMiniAppCore(
       optedOut = true;
       session.setOptedOut(true);
       breadcrumbs.clear();
+      pipeline.discard();
     },
     optIn() {
       if (destroyed || !optedOut) return;
       breadcrumbs.clear();
       optedOut = false;
       clientId = storedClientId(options.adapter);
+      policy.reloadFromCache();
       session.setOptedOut(false, Date.now());
       revision += 1;
     },
@@ -628,7 +669,7 @@ export function createMiniAppCore(
       systemMeta = next;
       revision += 1;
     },
-    flush: (budgetMs = 5_000) => pipeline.flush({ budgetMs }),
+    flush: (budgetMs = 5_000) => deliver(budgetMs),
     diagnostics: () => diagnostics.snapshot(),
     recordDiagnostic: (code, message) => diagnostics.record(code, message),
     status: () =>
@@ -651,7 +692,7 @@ export function createMiniAppCore(
       // destroy. Release realm ownership immediately so a failed setup or a
       // normal teardown cannot block a replacement while final delivery runs.
       activeRuntimes.delete(options.adapter.runtime);
-      await pipeline.flush({ budgetMs: 1_000 }).catch((error) => {
+      await deliver(1_000).catch((error) => {
         diagnostics.record("DESTROY_FLUSH_FAILED", safeMessage(error));
       });
       try {

@@ -39,7 +39,7 @@ UniApp 应用只使用 `@tracera/uniapp`，包括编译为 H5（`runtimePlatform
 
 ## 原生（iOS / Android）
 
-Apple 与 Android 每个进程各有一个持久 Outbox。Event ID 与采集时 Client、Session、User、View 及技术 Build Identity 会跨重试保留。HTTP 成功响应不等于接收成功：只有匹配的四态 V2 `deliveryReceipt` 才移除已处理的 ID。
+Apple 与 Android 每个进程各有一个持久 Outbox。Android 非主进程使用独立子目录，崩溃记录与现场文件互不覆盖。`optOut()` 会删除本机全部未上报数据，详见 [原生可靠性](native.md#隐私退出)。Event ID 与采集时 Client、Session、User、View 及技术 Build Identity 会跨重试保留。HTTP 成功响应不等于接收成功：只有匹配的四态 V2 `deliveryReceipt` 才移除已处理的 ID。
 
 两个原生运行时都会观察当前网络 Transport，但不读取永久设备标识，并将结果保存在采集时上下文。Android Activity Screen 是默认 owner。Fragment 应用可以安装 `TraceraFragmentIntegration`，Compose Destination 可以调用 `TraceraComposeScreen`；这些应用需要关闭 `enableActivityScreenIntegration`，确保一次 Screen 跳转仍只有一个 owner。
 

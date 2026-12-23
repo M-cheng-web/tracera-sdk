@@ -59,10 +59,13 @@ const options: TraceraOptions = {
     deployment: "private-cloud",
   },
   hooks: {
+    resolvePageIdentity({ route }) {
+      return route ? { key: route } : undefined;
+    },
     checkRequest(context) {
       return {
         outcome:
-          context.status >= 200 && context.status < 400 ? "success" : "failure",
+          context.status !== null && context.status < 400 ? "success" : "failure",
       };
     },
     beforeEvent(event) {
@@ -103,7 +106,7 @@ const client = createTracera(options);
 | `batch.maxEvents`       | `number`                | `10`                               | 整数，范围 1～100。                                                           |
 | `batch.flushIntervalMs` | `number`                | `5_000`                            | 整数，范围 500～60,000 毫秒。                                                 |
 | `requestExtensions`     | JSON Object             | 未设置                             | 固定的 Receiver Metadata，最多 16 KiB，并计入完整请求预算。                   |
-| `hooks`                 | `object`                | 无 Hook                            | 支持 `checkRequest`、`beforeEvent`、`resolveRequestHeaders`、`beforeBeacon`。 |
+| `hooks`                 | `object`                | 无 Hook                            | 支持 `resolvePageIdentity`、`checkRequest`、`beforeEvent`、`resolveRequestHeaders`、`beforeBeacon`。 |
 | `tags`                  | JSON Object             | `{}`                               | 附加到后续事件，最多 32 KiB；运行后可通过 `setTags` 浅合并。                  |
 | `debug`                 | `boolean`               | `false`                            | 开启有界本地调试输出，不改变协议和送达语义。                                  |
 
@@ -120,8 +123,8 @@ const client = createTracera(options);
 | `ignoredHttpUrlPrefixes`  | `[]`   | 最多 64 个规范 HTTP(S) URL Prefix；不得包含认证信息、Query 或 Hash。 |
 | `ignoredErrorPatterns`    | `[]`   | 最多 64 条错误消息忽略子串/正则模式（端侧过滤已知噪音，也可由 Admin 远程下发）。 |
 | `recordScreenSampleRate`  | `1`    | 录屏会话采样率（0～1）；本地未锁定时可由 Admin 远程采集策略动态控制。 |
-| `recordScreenMaskTextSelector` | 未设置 | 录屏额外文本脱敏 CSS 选择器（最多 300 字符）；可由 Admin 远程下发。 |
-| `recordScreenBlockSelector` | 未设置 | 录屏区域屏蔽 CSS 选择器（最多 300 字符）；可由 Admin 远程下发。 |
+| `recordScreenMaskTextSelector` | 未设置 | 录屏额外文本脱敏 CSS 选择器（最多 300 字符），与默认标记及插件本地选项合并生效；可由 Admin 远程下发。 |
+| `recordScreenBlockSelector` | 未设置 | 录屏区域屏蔽 CSS 选择器（最多 300 字符），与默认标记及插件本地选项合并生效；可由 Admin 远程下发。 |
 
 本地字段具有最终权威。需要让 Tracera Admin 的远程采集策略控制某个字段时，应从初始化配置中省略该字段，而不是显式填写默认值。
 
@@ -337,7 +340,7 @@ stop();
 
 ## 发送边界
 
-普通 Collect 执行带有界超时的 `fetch` 或 `uni.request` 尝试。支持原生 `CompressionStream("gzip")` 的 Browser / 原生端在常驻非卸载路径且载荷达到体积阈值（>= 2 KiB）时自动启用 `Content-Encoding: gzip` 压缩上报；卸载路径（`keepalive` / `sendBeacon`）及微信小程序 / UniApp 保持明文 JSON，避免阻塞页面卸载。服务端返回 `429` + `Retry-After` 时执行有界退避。Browser `fetch` 观测做到零副作用：仅在配置了 `checkRequest`、非流式响应且内容长度 <= 64 KiB 时安全克隆读取并在结束时取消未消费流，不替换或修改宿主原始 `Response` 对象、不吞掉 `AbortError` 或拒绝异常、不制造多余的 `unhandledrejection`。页面隐藏（`visibilitychange` -> `hidden`）触发的 `keepalive` Flush 与 `pagehide` Beacon 均严格限制在 `<= 48 KiB` 预算内（Beacon 上限 32 KiB），防止浏览器 64 KiB keepalive 上限丢弃批次。
+普通 Collect 执行带有界超时的 `fetch` 或 `uni.request` 尝试。支持原生 `CompressionStream("gzip")` 的 Browser / 原生端在常驻非卸载路径且载荷达到体积阈值（>= 2 KiB）时自动启用 `Content-Encoding: gzip` 压缩上报；卸载路径（`keepalive` / `sendBeacon`）及微信小程序 / UniApp 保持明文 JSON，避免阻塞页面卸载。服务端返回 `429` 或 `503` 时的处理因端而异，见[发送与重试](./operations.md#发送与重试)。Browser `fetch` 观测做到零副作用：仅在配置了 `checkRequest`、非流式响应且内容长度 <= 64 KiB 时安全克隆读取并在结束时取消未消费流，不替换或修改宿主原始 `Response` 对象、不吞掉 `AbortError` 或拒绝异常、不制造多余的 `unhandledrejection`。页面隐藏（`visibilitychange` -> `hidden`）触发的 `keepalive` Flush 与 `pagehide` Beacon 均严格限制在 `<= 48 KiB` 预算内（Beacon 上限 32 KiB），防止浏览器 64 KiB keepalive 上限丢弃批次。
 
 Browser Core 最多读取 64 KiB 控制响应，只接收严格、未过期且 Revision 不倒退的 `result.collectionPolicy`、已订阅插件的 `result.pluginControls`，以及可选的四态 `result.deliveryReceipt`（`acceptedEventIds`、`duplicateEventIds`、`skippedUnsupportedEventIds`、`rejectedInvalidEventIds`：终态 ID 绝不重试，仅在 64 KiB 回执截断时对未回执 ID 进行有界重排）。已订阅 Control 无效时会停止该插件能力，而不是保留旧状态。格式错误的响应绝不会改变已经完成的发送尝试，也不会逃逸到宿主应用。不存在独立策略 Route、轮询 Loop 或后台刷新 Timer。
 

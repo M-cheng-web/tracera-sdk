@@ -38,7 +38,7 @@ function requiredSkillMarkers(artifact) {
       "X-Tracera-Allow-Insecure-Http",
       "127.0.0.0/8",
       "unsupported_action",
-      artifact.target.startsWith("windows-") ? "AccessKeyStdin" : "--access-key-stdin",
+      artifact.target.startsWith("windows-") ? "-AccessKeyFile" : "--access-key-stdin",
     ];
   }
   const common = [
@@ -169,7 +169,13 @@ function verifyOfflineConsumer(embedded, artifact, packageJson) {
         [
           "--input-type=module",
           "--eval",
-          `await import(${JSON.stringify(artifact.packageName)}); await import(${JSON.stringify(`${artifact.packageName}/sourcemaps`)});`,
+          [
+            `await import(${JSON.stringify(artifact.packageName)});`,
+            `await import(${JSON.stringify(`${artifact.packageName}/sourcemaps`)});`,
+            // The plugins need a page, so only their documented paths are resolved.
+            `import.meta.resolve(${JSON.stringify(`${artifact.packageName}/page-spy`)});`,
+            `import.meta.resolve(${JSON.stringify(`${artifact.packageName}/record-screen`)});`,
+          ].join("\n"),
         ],
         { cwd: project, encoding: "utf8", stdio: "pipe" },
       );

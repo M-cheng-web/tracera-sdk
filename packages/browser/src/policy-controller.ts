@@ -1,5 +1,6 @@
 import {
   collectionPolicyCacheKey,
+  isSameCollectionPolicy,
   matchesPolicyUrlPrefix,
   mergeCollectionPolicy,
   readCachedCollectionPolicy,
@@ -12,6 +13,7 @@ import type {
   CollectionPolicyStateV2,
   CollectionPolicyV2,
 } from "@tracera/protocol";
+import { safeLocalStorage } from "./platform/storage";
 import type { PluginCollectionState } from "./types";
 
 export class BrowserPolicyController {
@@ -41,7 +43,7 @@ export class BrowserPolicyController {
     });
     this.#remotePolicy = options.optedOut
       ? null
-      : readCachedCollectionPolicy(globalThis.localStorage, this.#cacheKey);
+      : readCachedCollectionPolicy(safeLocalStorage(), this.#cacheKey);
     this.#effectivePolicy = mergeCollectionPolicy(
       this.#localPolicy,
       this.#remotePolicy,
@@ -66,10 +68,11 @@ export class BrowserPolicyController {
       this.#warn("COLLECTION_POLICY_INVALID");
       return;
     }
+    const unchanged = isSameCollectionPolicy(this.#remotePolicy, policy);
     this.#remotePolicy = policy;
     if (!optedOut) {
       writeCachedCollectionPolicy(
-        globalThis.localStorage,
+        safeLocalStorage(),
         this.#cacheKey,
         policy,
       );
@@ -79,6 +82,9 @@ export class BrowserPolicyController {
       policy,
       now,
     );
+    // Servers repeat the current policy on every response. Bumping the context
+    // for it would keep adjacent events from ever sharing a batch.
+    if (unchanged) return;
     // The current Session keeps its original probability decision. Bumping
     // the context isolates subsequent events under the new category/URL policy.
     this.#onPolicyChange();
@@ -95,7 +101,7 @@ export class BrowserPolicyController {
 
   reloadFromCache(): void {
     const cachedPolicy = readCachedCollectionPolicy(
-      globalThis.localStorage,
+      safeLocalStorage(),
       this.#cacheKey,
     );
     if (cachedPolicy) {

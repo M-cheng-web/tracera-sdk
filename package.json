@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@10.28.2",
   "engines": {
-    "node": ">=22 <23"
+    "node": ">=22.22.2 <23"
   },
   "pnpm": {
     "overrides": {
@@ -45,19 +45,20 @@
   },
   "scripts": {
     "dev": "pnpm examples:dev",
-    "build": "pnpm -r --workspace-concurrency=1 --filter './packages/**' build",
-    "clean": "pnpm -r --filter './packages/**' clean",
+    "build": "pnpm -r --workspace-concurrency=1 --filter \"./packages/**\" build",
+    "clean": "pnpm -r --filter \"./packages/**\" clean",
     "lint": "eslint packages examples tests scripts *.ts *.mjs",
-    "typecheck": "pnpm -r --filter './packages/**' typecheck",
+    "typecheck": "pnpm -r --filter \"./packages/**\" typecheck",
     "test": "vitest run",
+    "test:tools": "node --test tools/*.test.mjs scripts/agent/*.test.mjs",
     "test:browser": "pnpm build && playwright test",
     "test:examples": "tsc -p examples/tsconfig.json && pnpm examples:build",
     "test:examples:runtime": "playwright test --config playwright-examples.config.ts",
     "test:electron": "playwright test --config playwright-electron.config.ts",
-    "check:consumers": "pnpm --filter @tracera/consumer-uniapp build:targets",
-    "examples:dev": "pnpm -r --parallel --filter './examples/**' dev",
+    "check:consumers": "pnpm --filter @tracera/consumer-uniapp build:targets && node scripts/test-uniapp-h5.mjs",
+    "examples:dev": "pnpm -r --parallel --filter \"./examples/**\" dev",
     "examples:dev:runtime": "node scripts/examples-runtime-server.mjs",
-    "examples:build": "pnpm -r --workspace-concurrency=1 --filter './examples/**' run build:example",
+    "examples:build": "pnpm -r --workspace-concurrency=1 --filter \"./examples/**\" run build:example",
     "pack:check": "node scripts/pack-check.mjs",
     "pack:candidate": "node scripts/pack-candidate.mjs",
     "pack:determinism": "node scripts/test-pack-determinism.mjs",
@@ -80,7 +81,7 @@
     "release:version": "node scripts/sync-version.mjs",
     "audit:go": "node scripts/test-go-module.mjs agent/system run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./... && node scripts/test-go-module.mjs cli/artifacts run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...",
     "audit:security": "pnpm audit --audit-level moderate && pnpm audit:go",
-    "check:js": "pnpm audit:security && pnpm check:version && pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm test:browser && pnpm test:examples && pnpm test:examples:runtime && pnpm test:electron && pnpm pack:check && pnpm pack:determinism && pnpm check:size && pnpm check:source-maps",
+    "check:js": "pnpm audit:security && pnpm check:version && pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm test:tools && pnpm test:browser && pnpm test:examples && pnpm test:examples:runtime && pnpm test:electron && pnpm pack:check && pnpm pack:determinism && pnpm check:size && pnpm check:source-maps",
     "check:native": "pnpm artifacts:dist && pnpm native:candidate && pnpm artifacts:test && pnpm artifacts:e2e",
     "check": "pnpm check:js && pnpm check:native && pnpm check:consumers && pnpm agent:test"
   },

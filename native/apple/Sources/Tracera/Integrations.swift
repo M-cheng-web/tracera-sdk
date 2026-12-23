@@ -93,25 +93,28 @@ public final class TraceraHangMonitor: @unchecked Sendable {
     private let callback: @Sendable (TraceraHangSnapshot) -> Void
     private let thresholdMs: Int64
     private let minimumIntervalMs: Int64
+    private let uptime: @Sendable () -> Int64
     private let queue = DispatchQueue(label: "io.tracera.hang-monitor", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var generation: UInt64 = 0
     private var lastAcknowledged: UInt64 = 0
-    private var lastReportedAt: Int64 = 0
+    private var lastReportedAt: Int64?
     private var paused = false
     private var observers: [NSObjectProtocol] = []
 
     public init(thresholdMs: Int64 = 2_000, minimumIntervalMs: Int64 = 60_000, callback: @escaping @Sendable (Int64, String) -> Void) {
         self.thresholdMs = max(1_000, thresholdMs)
         self.minimumIntervalMs = max(10_000, minimumIntervalMs)
+        uptime = { TraceraClock.uptime }
         self.callback = { snapshot in
             callback(snapshot.durationMs, snapshot.stack)
         }
     }
 
-    init(thresholdMs: Int64 = 2_000, minimumIntervalMs: Int64 = 60_000, snapshotCallback: @escaping @Sendable (TraceraHangSnapshot) -> Void) {
+    init(thresholdMs: Int64 = 2_000, minimumIntervalMs: Int64 = 60_000, uptime: @escaping @Sendable () -> Int64 = { TraceraClock.uptime }, snapshotCallback: @escaping @Sendable (TraceraHangSnapshot) -> Void) {
         self.thresholdMs = max(1_000, thresholdMs)
         self.minimumIntervalMs = max(10_000, minimumIntervalMs)
+        self.uptime = uptime
         self.callback = snapshotCallback
     }
 
@@ -179,7 +182,7 @@ public final class TraceraHangMonitor: @unchecked Sendable {
         let sample: (UInt64, Int64)? = lock.withLock {
             guard !paused, timer != nil else { return nil }
             generation &+= 1
-            return (generation, TraceraClock.now)
+            return (generation, uptime())
         }
         guard let sample else { return }
         DispatchQueue.main.async { [weak self] in
@@ -189,21 +192,27 @@ public final class TraceraHangMonitor: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + .milliseconds(Int(thresholdMs))) { [weak self] in
             guard let self else { return }
             guard tracera_is_debugger_attached() == 0 else { return }
+            let now = self.uptime()
+            guard Self.isTrustworthy(elapsedMs: now - sample.1, thresholdMs: self.thresholdMs) else { return }
             let shouldReport = self.lock.withLock { () -> Bool in
-                let now = TraceraClock.now
-                guard !self.paused, self.timer != nil, self.lastAcknowledged < sample.0, now - self.lastReportedAt >= self.minimumIntervalMs else { return false }
+                guard !self.paused, self.timer != nil, self.lastAcknowledged < sample.0, self.lastReportedAt.map({ now - $0 >= self.minimumIntervalMs }) ?? true else { return false }
                 self.lastReportedAt = now
                 return true
             }
             if shouldReport {
                 let (frames, summary) = Self.captureMainThreadFrames()
                 callback(TraceraHangSnapshot(
-                    durationMs: max(thresholdMs, TraceraClock.now - sample.1),
+                    durationMs: max(thresholdMs, now - sample.1),
                     stack: summary,
                     frames: frames
                 ))
             }
         }
+    }
+
+    /// A check that itself ran much too late was suspended along with the main thread, so it proves nothing.
+    static func isTrustworthy(elapsedMs: Int64, thresholdMs: Int64) -> Bool {
+        elapsedMs >= 0 && elapsedMs < thresholdMs + 1_000
     }
 
     private static func captureMainThreadFrames() -> ([[String: TraceraJSONValue]], String) {

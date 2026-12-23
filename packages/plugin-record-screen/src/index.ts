@@ -1,4 +1,5 @@
 import type { PluginContext, TraceraPlugin } from "@tracera/browser/plugin";
+import { sanitizeUrl } from "@tracera/protocol";
 
 export type RecordScreenPluginOptions = Readonly<{
   recordCanvas?: boolean;
@@ -31,6 +32,10 @@ const MAX_LIMIT = 4 * 1024 * 1024;
 const DEFAULT_MEMORY_LIMIT = 1_536 * 1024;
 const DEFAULT_ARTIFACT_LIMIT = 512 * 1024;
 const DEFAULT_CHECKOUT_EVERY_NMS = 25_000;
+// A full snapshot is a synchronous DOM walk; busy pages must not trigger one every few seconds.
+const CHECKOUT_EVERY_NTH = 1_000;
+const DEFAULT_MASK_TEXT_SELECTOR = "[data-tracera-mask]";
+const DEFAULT_BLOCK_SELECTOR = "[data-tracera-block]";
 const MAX_PENDING_UPLOADS = 4;
 const META_EVENT_TYPE = 4;
 const FULL_SNAPSHOT_EVENT_TYPE = 2;
@@ -57,8 +62,7 @@ function boundedLimit(
   return resolved;
 }
 
-function selector(value: string | undefined, fallback: string, name: string): string {
-  const resolved = value ?? fallback;
+function selector(resolved: string, name: string): string {
   if (!resolved || resolved !== resolved.trim() || resolved.length > 500) {
     throw new TypeError(`${name} is invalid`);
   }
@@ -68,6 +72,21 @@ function selector(value: string | undefined, fallback: string, name: string): st
     throw new TypeError(`${name} is invalid`);
   }
   return resolved;
+}
+
+/** Privacy markers only ever add up: no source may switch another one off. */
+function selectorUnion(...selectors: Array<string | undefined>): string {
+  return [...new Set(selectors.filter((value) => value !== undefined))].join(", ");
+}
+
+function withoutUrlSecrets(value: unknown, type: number | null): unknown {
+  if (type !== META_EVENT_TYPE) return value;
+  const event = value as { data?: { href?: unknown } };
+  if (typeof event.data?.href !== "string") return value;
+  return {
+    ...event,
+    data: { ...event.data, href: sanitizeUrl(event.data.href) ?? "about:blank" },
+  };
 }
 
 function eventType(value: unknown): number | null {
@@ -211,8 +230,6 @@ export function recordScreenPlugin(options: RecordScreenPluginOptions = {}): Tra
     throw new TypeError("recordCanvas must be a boolean");
   }
   const localSampleRateLocked = options.sampleRate !== undefined;
-  const localMaskLocked = options.maskTextSelector !== undefined;
-  const localBlockLocked = options.blockSelector !== undefined;
   const baseSampleRate = boundedSampleRate(options.sampleRate);
   const memoryLimitBytes = boundedLimit(
     options.memoryLimitBytes,
@@ -231,8 +248,39 @@ export function recordScreenPlugin(options: RecordScreenPluginOptions = {}): Tra
     setup(context: PluginContext) {
       if (typeof window === "undefined" || typeof document === "undefined") return;
       let activeSampleRate = baseSampleRate;
-      let maskTextSelector = selector(options.maskTextSelector, "[data-tracera-mask]", "maskTextSelector");
-      let blockSelector = selector(options.blockSelector, "[data-tracera-block]", "blockSelector");
+      const localMaskSelector = selectorUnion(
+        DEFAULT_MASK_TEXT_SELECTOR,
+        options.maskTextSelector === undefined
+          ? undefined
+          : selector(options.maskTextSelector, "maskTextSelector"),
+      );
+      const localBlockSelector = selectorUnion(
+        DEFAULT_BLOCK_SELECTOR,
+        options.blockSelector === undefined
+          ? undefined
+          : selector(options.blockSelector, "blockSelector"),
+      );
+      let maskTextSelector = localMaskSelector;
+      let blockSelector = localBlockSelector;
+      const rejectedRemoteSelectors = new Set<string>();
+      const remoteUnion = (
+        local: string,
+        remote: string | undefined,
+        current: string,
+        name: string,
+      ): string => {
+        if (!remote) return local;
+        try {
+          return selectorUnion(local, selector(remote, name));
+        } catch {
+          const key = `${name}:${remote}`;
+          if (!rejectedRemoteSelectors.has(key) && rejectedRemoteSelectors.size < 16) {
+            rejectedRemoteSelectors.add(key);
+            context.warn("RECORD_SCREEN_REMOTE_SELECTOR_INVALID", name);
+          }
+          return current;
+        }
+      };
       let disposed = false;
       let stop: RrwebStop | null = null;
       let sequence = 0;
@@ -270,6 +318,11 @@ export function recordScreenPlugin(options: RecordScreenPluginOptions = {}): Tra
         blockScope(current);
       };
 
+      // Session notifications are asynchronous, so an error raised right after a
+      // user switch can arrive while the previous user's frames are still buffered.
+      const bufferMatchesSession = () =>
+        context.getContext().sessionId === currentSessionId;
+
       const capturePrepared = async (): Promise<
         Readonly<{ content: Uint8Array; contentType: "application/gzip" | "application/json" }> | null
       > => {
@@ -292,6 +345,7 @@ export function recordScreenPlugin(options: RecordScreenPluginOptions = {}): Tra
         async ({ event, uploadRecordScreen }) => {
           if (
             !recordingEligible() ||
+            !bufferMatchesSession() ||
             event.type !== "error" ||
             pendingUploads.size >= MAX_PENDING_UPLOADS
           ) return null;
@@ -358,7 +412,7 @@ export function recordScreenPlugin(options: RecordScreenPluginOptions = {}): Tra
                   }
                   const current = scopes.at(-1);
                   if (!current || current.blocked) return;
-                  const serialized = JSON.stringify(value);
+                  const serialized = JSON.stringify(withoutUrlSecrets(value, type));
                   if (serialized === undefined) {
                     throw new Error("RRWEB_EVENT_NOT_JSON");
                   }
@@ -392,7 +446,7 @@ export function recordScreenPlugin(options: RecordScreenPluginOptions = {}): Tra
               maskTextSelector,
               blockSelector,
               slimDOMOptions: true,
-              checkoutEveryNth: 150,
+              checkoutEveryNth: CHECKOUT_EVERY_NTH,
               checkoutEveryNms: DEFAULT_CHECKOUT_EVERY_NMS,
             });
             if (typeof result !== "function") throw new Error("RRWEB_STOP_UNAVAILABLE");
@@ -441,27 +495,22 @@ export function recordScreenPlugin(options: RecordScreenPluginOptions = {}): Tra
             sessionSampled = isSessionSampled(currentSessionId, activeSampleRate);
           }
         }
-        if (!localMaskLocked && state.recordScreenMaskTextSelector) {
-          try {
-            const nextMask = selector(state.recordScreenMaskTextSelector, maskTextSelector, "maskTextSelector");
-            if (nextMask !== maskTextSelector) {
-              maskTextSelector = nextMask;
-              needsRestart = true;
-            }
-          } catch {
-            // Ignore invalid remote selector; retain current safe selector.
-          }
-        }
-        if (!localBlockLocked && state.recordScreenBlockSelector) {
-          try {
-            const nextBlock = selector(state.recordScreenBlockSelector, blockSelector, "blockSelector");
-            if (nextBlock !== blockSelector) {
-              blockSelector = nextBlock;
-              needsRestart = true;
-            }
-          } catch {
-            // Ignore invalid remote selector; retain current safe selector.
-          }
+        const nextMask = remoteUnion(
+          localMaskSelector,
+          state.recordScreenMaskTextSelector,
+          maskTextSelector,
+          "maskTextSelector",
+        );
+        const nextBlock = remoteUnion(
+          localBlockSelector,
+          state.recordScreenBlockSelector,
+          blockSelector,
+          "blockSelector",
+        );
+        if (nextMask !== maskTextSelector || nextBlock !== blockSelector) {
+          maskTextSelector = nextMask;
+          blockSelector = nextBlock;
+          needsRestart = true;
         }
         const allowedChanged = allowed !== collectionAllowed;
         collectionAllowed = allowed;

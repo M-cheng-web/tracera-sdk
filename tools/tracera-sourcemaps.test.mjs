@@ -20,6 +20,7 @@ import {
   injectDebugIdIntoCode,
   injectDebugIdIntoSourceMap,
   injectDirectorySourceMaps,
+  parseBooleanFlag,
   traceraEsbuildSourceMapsPlugin,
   traceraRollupSourceMapsPlugin,
   traceraViteSourceMapsPlugin,
@@ -389,7 +390,7 @@ test("createSourceMapZipArchive produces a valid PKZIP archive with exact sha256
 
     // Verify PKZIP integrity with Python's stdlib zipfile module
     const listing = execFileSync(
-      "python3",
+      process.platform === "win32" ? "python" : "python3",
       [
         "-c",
         `import zipfile, sys, json; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(json.dumps(sorted(z.namelist())))`,
@@ -671,5 +672,160 @@ test("F16: warns when source maps lack embedded sourcesContent during upload", a
     assert.deepEqual(result.warnings.missingSourcesContent, ["app.js.map"]);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+async function buildWithVite(root, outDir, extra = {}) {
+  await viteBuild({
+    root,
+    logLevel: "silent",
+    build: {
+      outDir,
+      emptyOutDir: false,
+      sourcemap: true,
+      minify: "esbuild",
+      lib: { entry: path.join(root, "main.js"), formats: ["es"], fileName: "main" },
+      ...extra,
+    },
+    plugins: [traceraViteSourceMapsPlugin()],
+  });
+  return JSON.parse(fs.readFileSync(path.join(outDir, DEFAULT_MANIFEST_FILENAME), "utf8"));
+}
+
+test("debugId follows the original sources embedded in the map and stays reproducible", async () => {
+  const tmp = makeTempDir("tracera-debugid-source-");
+  try {
+    const source = path.join(tmp, "main.js");
+    fs.writeFileSync(source, "export const answer = () => 42;\n");
+    const first = await buildWithVite(tmp, path.join(tmp, "a"));
+    const again = await buildWithVite(tmp, path.join(tmp, "b"));
+    fs.writeFileSync(source, "// moved down\n\nexport const answer = () => 42;\n");
+    const commented = await buildWithVite(tmp, path.join(tmp, "c"));
+    assert.deepEqual(again.debugIds, first.debugIds);
+    assert.notDeepEqual(commented.debugIds, first.debugIds);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("several builds into one directory share a complete manifest", async () => {
+  const tmp = makeTempDir("tracera-shared-out-");
+  try {
+    fs.writeFileSync(path.join(tmp, "main.js"), "export const answer = () => 42;\n");
+    fs.writeFileSync(path.join(tmp, "other.js"), "export const other = () => 7;\n");
+    const outDir = path.join(tmp, "dist");
+    const dual = await buildWithVite(tmp, outDir, {
+      lib: { entry: path.join(tmp, "main.js"), formats: ["es", "cjs"], fileName: "main" },
+    });
+    assert.equal(dual.entries.length, 2);
+    const added = await buildWithVite(tmp, outDir, {
+      lib: { entry: path.join(tmp, "other.js"), formats: ["es"], fileName: "other" },
+    });
+    assert.equal(added.entries.length, 3);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("esbuild plugin only touches files of its own build", async () => {
+  const tmp = makeTempDir("tracera-esbuild-scope-");
+  try {
+    fs.writeFileSync(path.join(tmp, "entry.js"), "console.log(1);\n");
+    const foreignMap = JSON.stringify({ version: 3, sources: ["x.ts"], mappings: "AAAA" });
+    const foreign = [path.join(tmp, "vendor"), path.join(tmp, "node_modules", "dep")];
+    for (const dir of foreign) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "index.js"), "module.exports = 1;\n");
+      fs.writeFileSync(path.join(dir, "index.js.map"), foreignMap);
+    }
+    // `outfile` in the project root makes the root the output directory.
+    await esbuild.build({
+      absWorkingDir: tmp,
+      entryPoints: ["entry.js"],
+      sourcemap: true,
+      outfile: "bundle.js",
+      plugins: [traceraEsbuildSourceMapsPlugin()],
+    });
+    for (const dir of foreign) {
+      assert.equal(fs.readFileSync(path.join(dir, "index.js"), "utf8"), "module.exports = 1;\n");
+      assert.equal(fs.readFileSync(path.join(dir, "index.js.map"), "utf8"), foreignMap);
+    }
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(tmp, DEFAULT_MANIFEST_FILENAME), "utf8"),
+    );
+    assert.deepEqual(manifest.entries.map((entry) => entry.bundlePath), ["bundle.js"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function writeBundle(dir, name) {
+  fs.writeFileSync(path.join(dir, name), `console.log("${name}");\n`);
+  fs.writeFileSync(
+    path.join(dir, `${name}.map`),
+    JSON.stringify({ version: 3, sources: [`${name}.ts`], sourcesContent: ["x"], mappings: "AAAA" }),
+  );
+}
+
+test("directory injection skips dependencies and writes nothing when one map is broken", () => {
+  const tmp = makeTempDir("tracera-inject-atomic-");
+  try {
+    writeBundle(tmp, "a.js");
+    fs.mkdirSync(path.join(tmp, "node_modules"));
+    writeBundle(path.join(tmp, "node_modules"), "dep.js");
+    const before = fs.readFileSync(path.join(tmp, "a.js"), "utf8");
+    fs.writeFileSync(path.join(tmp, "z.js"), "console.log('z');\n");
+    fs.writeFileSync(path.join(tmp, "z.js.map"), "{ truncated");
+    assert.throws(() => injectDirectorySourceMaps({ dir: tmp }), /z\.js\.map/u);
+    assert.equal(fs.readFileSync(path.join(tmp, "a.js"), "utf8"), before);
+    assert.equal(fs.existsSync(path.join(tmp, DEFAULT_MANIFEST_FILENAME)), false);
+
+    fs.rmSync(path.join(tmp, "z.js.map"));
+    const manifest = injectDirectorySourceMaps({ dir: tmp });
+    assert.deepEqual(manifest.entries.map((entry) => entry.bundlePath), ["a.js"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("upload refuses maps the manifest does not cover and never follows redirects", async () => {
+  const tmp = makeTempDir("tracera-upload-guard-");
+  try {
+    writeBundle(tmp, "a.js");
+    injectDirectorySourceMaps({ dir: tmp });
+    writeBundle(tmp, "stale.js");
+    const requests = [];
+    const upload = () =>
+      uploadSourceMaps({
+        serverUrl: "https://tracera.example.com/api",
+        symbolKey: "sym_guard_test",
+        dir: tmp,
+        strip: true,
+        fetch: async (url, init) => {
+          requests.push({ url: String(url), redirect: init.redirect });
+          return new Response(null, {
+            status: 307,
+            headers: { location: "https://elsewhere.example/" },
+          });
+        },
+      });
+    await assert.rejects(upload, /stale\.js\.map/u);
+    assert.equal(requests.length, 0);
+
+    injectDirectorySourceMaps({ dir: tmp });
+    await assert.rejects(upload, /307/u);
+    assert.deepEqual(requests.map((request) => request.redirect), ["manual"]);
+    assert.ok(fs.existsSync(path.join(tmp, "a.js.map")));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("boolean flags accept only a bare flag, true or false", () => {
+  assert.equal(parseBooleanFlag("strip", undefined), false);
+  assert.equal(parseBooleanFlag("strip", true), true);
+  assert.equal(parseBooleanFlag("strip", "false"), false);
+  for (const value of ["no", "0", "", "dist"]) {
+    assert.throws(() => parseBooleanFlag("strip", value), /--strip/u);
   }
 });

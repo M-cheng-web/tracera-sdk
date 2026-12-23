@@ -76,7 +76,7 @@ func TestContainerLogsFilterTailBufferRedactionAndLongLineIsolation(t *testing.T
 
 	require.Equal(t, "1700000000", capturedQuery["since"])
 	require.Equal(t, "1700000600", capturedQuery["until"])
-	require.Empty(t, capturedQuery["tail"], "filtered search must not force tail=200")
+	require.NotEmpty(t, capturedQuery["tail"], "filtered search must start from the newest lines")
 
 	var resp common.ContainerLogsResponse
 	require.NoError(t, cbor.Unmarshal(encoded, &resp))

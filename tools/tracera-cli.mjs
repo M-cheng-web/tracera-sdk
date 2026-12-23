@@ -5,10 +5,12 @@
  * Commands:
  *   tracera symbols upload  --server-url <url> --dir <dist> [--release <ver>] [--strip] [--strip-comment]
  *   tracera release-check   --server-url <url> --project-id <id> --baseline <v1> --target <v2>
- *                           [--window-hours 24] [--max-error-rate-delta 0.01] [--max-new-issues 0] [--json]
+ *                           [--window-hours 24] [--max-error-rate-delta 0.01] [--max-new-issues 0]
+ *                           [--min-target-events 1] [--allow-empty-baseline] [--json]
  *   tracera verify          --server-url <url> --access-key <key> [--json]
  *   tracera mcp init        --client <claude|cursor|codex|print> --server-url <url>
  *                           [--write-config <path>] [--install-skills <dir>]
+ *                           (codex prints a TOML snippet to paste; it never rewrites config.toml)
  *
  * Note: For native iOS dSYM / Android ELF / ProGuard symbol uploads (up to 200 MiB streaming),
  * continue using the dedicated Go binary `tracera-artifacts`.
@@ -17,7 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { uploadSourceMaps } from "./tracera-sourcemaps.mjs";
+import { parseBooleanFlag, uploadSourceMaps } from "./tracera-sourcemaps.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -67,7 +69,8 @@ export function buildMcpConfig(serverUrl, client = "claude") {
     type: "http",
     url: mcpUrl,
     headers: {
-      Authorization: "Bearer ${TRACERA_PAT}",
+      // Cursor only expands variables written as ${env:NAME}.
+      Authorization: client === "cursor" ? "Bearer ${env:TRACERA_PAT}" : "Bearer ${TRACERA_PAT}",
     },
   };
   if (client === "codex") {
@@ -87,6 +90,28 @@ export function buildMcpConfig(serverUrl, client = "claude") {
   };
 }
 
+/** The Codex configuration file is TOML. */
+function codexToml(config) {
+  const { url, bearer_token_env_var: tokenVariable } = config.mcp_servers.tracera;
+  return [
+    "# Add to ~/.codex/config.toml",
+    "[mcp_servers.tracera]",
+    `url = ${JSON.stringify(url)}`,
+    `bearer_token_env_var = ${JSON.stringify(tokenVariable)}`,
+    "",
+  ].join("\n");
+}
+
+/** A mistyped threshold must stop the gate, never switch it off. */
+function threshold(name, value, fallback) {
+  if (value === undefined) return fallback;
+  const text = typeof value === "number" ? String(value) : value;
+  if (typeof text !== "string" || !/^\d+(?:\.\d+)?$/u.test(text.trim())) {
+    throw new Error(`--${name} must be a non-negative number such as ${fallback} (received "${value}")`);
+  }
+  return Number(text);
+}
+
 export async function runReleaseCheck(options, fetchImpl = globalThis.fetch) {
   const apiUrl = normalizeServerApiUrl(options.serverUrl);
   const token = options.pat || process.env.TRACERA_PAT || "";
@@ -96,9 +121,19 @@ export async function runReleaseCheck(options, fetchImpl = globalThis.fetch) {
   if (!options.projectId || !options.baseline || !options.target) {
     throw new Error("release-check requires --project-id, --baseline, and --target");
   }
-  const windowHours = Number(options.windowHours ?? 24);
-  if (!Number.isFinite(windowHours) || windowHours <= 0 || windowHours > 720) {
+  const windowHours = threshold("window-hours", options.windowHours, 24);
+  if (windowHours <= 0 || windowHours > 720) {
     throw new Error("--window-hours must be between 1 and 720");
+  }
+  const maxErrorRateDelta = threshold("max-error-rate-delta", options.maxErrorRateDelta, 0.01);
+  const maxNewIssues = threshold("max-new-issues", options.maxNewIssues, 0);
+  const minTargetEvents = threshold("min-target-events", options.minTargetEvents, 1);
+  const allowEmptyBaseline = parseBooleanFlag(
+    "allow-empty-baseline",
+    options.allowEmptyBaseline,
+  );
+  if (!Number.isInteger(minTargetEvents)) {
+    throw new Error("--min-target-events must be a non-negative integer");
   }
   const to = Date.now();
   const from = to - Math.round(windowHours * 3_600_000);
@@ -111,6 +146,7 @@ export async function runReleaseCheck(options, fetchImpl = globalThis.fetch) {
   });
   const response = await fetchImpl(`${apiUrl}/ci/versions/compare?${params.toString()}`, {
     method: "GET",
+    redirect: "manual",
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/json",
@@ -123,28 +159,31 @@ export async function runReleaseCheck(options, fetchImpl = globalThis.fetch) {
     throw new Error(`release-check failed (${code}): ${msg}`);
   }
   const result = payload.result ?? {};
-  const maxErrorRateDelta =
-    options.maxErrorRateDelta !== undefined ? Number(options.maxErrorRateDelta) : 0.01;
-  const maxNewIssues =
-    options.maxNewIssues !== undefined ? Number(options.maxNewIssues) : 0;
-  const minTargetEvents =
-    options.minTargetEvents !== undefined ? Number(options.minTargetEvents) : 1;
-  if (!Number.isInteger(minTargetEvents) || minTargetEvents < 0) {
-    throw new Error("--min-target-events must be a non-negative integer");
-  }
-
+  // `null` is an answer (no traffic); an absent field is not, and must not read as zero.
+  const isRate = (value) => value === null || (typeof value === "number" && Number.isFinite(value));
+  const undecidable = [
+    isRate(result.baseline?.errorRate) ? null : "baseline.errorRate",
+    isRate(result.target?.errorRate) ? null : "target.errorRate",
+    Array.isArray(result.newIssuesInTarget) ? null : "newIssuesInTarget",
+    Array.isArray(result.regressedIssuesInTarget) ? null : "regressedIssuesInTarget",
+  ].filter(Boolean);
   const targetEventCountRaw = result.target?.eventCount;
   const targetEventCount =
     typeof targetEventCountRaw === "number" && Number.isFinite(targetEventCountRaw)
       ? targetEventCountRaw
       : null;
-  const baselineErrorRate = Number(result.baseline?.errorRate ?? 0);
+  const baselineErrorRate =
+    result.baseline?.errorRate === null || result.baseline?.errorRate === undefined
+      ? null
+      : Number(result.baseline.errorRate);
   const targetErrorRate =
     result.target?.errorRate === null || result.target?.errorRate === undefined
       ? null
       : Number(result.target.errorRate);
   const errorRateDelta =
-    targetErrorRate === null ? null : targetErrorRate - baselineErrorRate;
+    targetErrorRate === null || baselineErrorRate === null
+      ? null
+      : targetErrorRate - baselineErrorRate;
   const newIssues = Array.isArray(result.newIssuesInTarget)
     ? result.newIssuesInTarget
     : [];
@@ -153,6 +192,21 @@ export async function runReleaseCheck(options, fetchImpl = globalThis.fetch) {
     : [];
 
   const reasons = [];
+  if (undecidable.length > 0) {
+    reasons.push(`undecidable: response lacks ${undecidable.join(", ")}`);
+  }
+  if (targetErrorRate === null && targetEventCount > 0 && !undecidable.includes("target.errorRate")) {
+    reasons.push(`undecidable: target version has ${targetEventCount} events but no errorRate`);
+  }
+  if (
+    baselineErrorRate === null &&
+    !allowEmptyBaseline &&
+    !undecidable.includes("baseline.errorRate")
+  ) {
+    reasons.push(
+      `insufficient_baseline: baseline version "${options.baseline}" has no errorRate traffic (pass --allow-empty-baseline to allow first-release checks)`,
+    );
+  }
   const hasInsufficientSample =
     minTargetEvents > 0 &&
     (targetEventCount !== null
@@ -165,14 +219,13 @@ export async function runReleaseCheck(options, fetchImpl = globalThis.fetch) {
   }
   if (
     errorRateDelta !== null &&
-    Number.isFinite(maxErrorRateDelta) &&
     errorRateDelta > maxErrorRateDelta
   ) {
     reasons.push(
       `errorRate delta ${(errorRateDelta * 100).toFixed(2)}% exceeds threshold ${(maxErrorRateDelta * 100).toFixed(2)}%`,
     );
   }
-  if (Number.isFinite(maxNewIssues) && newIssues.length > maxNewIssues) {
+  if (newIssues.length > maxNewIssues) {
     reasons.push(`targetOnlyIssues count ${newIssues.length} exceeds threshold ${maxNewIssues}`);
   }
   if (regressedIssues.length > 0) {
@@ -251,6 +304,7 @@ export async function runVerify(options, fetchImpl = globalThis.fetch) {
   });
   const response = await fetchImpl(`${apiUrl}/collect-verify`, {
     method: "POST",
+    redirect: "manual",
     headers: {
       "content-type": "application/json",
       "x-tracera-access-key": accessKey,
@@ -283,6 +337,9 @@ export function runMcpInit(options) {
     throw new Error("--client must be one of claude, cursor, codex, print");
   }
   const config = buildMcpConfig(options.serverUrl, client);
+  if (client === "codex" && options.writeConfig) {
+    throw new Error(`Codex uses TOML, which this command does not rewrite. Paste this instead:\n${codexToml(config)}`);
+  }
   const writtenFiles = [];
   if (typeof options.writeConfig === "string" && options.writeConfig.trim()) {
     const targetPath = path.resolve(options.writeConfig);
@@ -295,11 +352,6 @@ export function runMcpInit(options) {
           merged = {
             ...existing,
             mcpServers: { ...(existing.mcpServers ?? {}), ...config.mcpServers },
-          };
-        } else if (config.mcp_servers) {
-          merged = {
-            ...existing,
-            mcp_servers: { ...(existing.mcp_servers ?? {}), ...config.mcp_servers },
           };
         }
       }
@@ -353,7 +405,7 @@ export async function runCli(
   }
 
   if (cmd === "symbols" && sub === "upload") {
-    if (flags.native) {
+    if (parseBooleanFlag("native", flags.native)) {
       io.stderr.write(
         "Native iOS dSYM / Android ELF / ProGuard uploads are handled by the Go `tracera-artifacts` binary.\n",
       );
@@ -373,8 +425,8 @@ export async function runCli(
       symbolKey,
       dir: path.resolve(dir),
       releaseVersion: typeof flags.release === "string" ? flags.release : undefined,
-      strip: Boolean(flags.strip),
-      stripComment: Boolean(flags["strip-comment"]),
+      strip: parseBooleanFlag("strip", flags.strip),
+      stripComment: parseBooleanFlag("strip-comment", flags["strip-comment"]),
       fetch: fetchImpl,
     });
     io.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -392,19 +444,24 @@ export async function runCli(
         maxErrorRateDelta: flags["max-error-rate-delta"],
         maxNewIssues: flags["max-new-issues"],
         minTargetEvents: flags["min-target-events"],
+        allowEmptyBaseline: flags["allow-empty-baseline"],
         pat: typeof flags.pat === "string" ? flags.pat : undefined,
       },
       fetchImpl,
     );
-    if (flags.json) {
+    if (parseBooleanFlag("json", flags.json)) {
       io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     } else {
+      const baselineRateDisplay =
+        report.baselineErrorRate === null
+          ? "--"
+          : `${(report.baselineErrorRate * 100).toFixed(2)}%`;
       const targetRateDisplay =
         report.targetErrorRate === null
           ? "--"
           : `${(report.targetErrorRate * 100).toFixed(2)}%`;
       io.stdout.write(
-        `[${report.passed ? "PASS" : "FAIL"}] ${report.baselineVersion} -> ${report.targetVersion}: errorRate ${(report.baselineErrorRate * 100).toFixed(2)}% -> ${targetRateDisplay}, newIssues=${report.targetOnlyIssueCount}, regressed=${report.regressedIssueCount}\n`,
+        `[${report.passed ? "PASS" : "FAIL"}] ${report.baselineVersion} -> ${report.targetVersion}: errorRate ${baselineRateDisplay} -> ${targetRateDisplay}, newIssues=${report.targetOnlyIssueCount}, regressed=${report.regressedIssueCount}\n`,
       );
       for (const reason of report.reasons) {
         io.stdout.write(`  - ${reason}\n`);
@@ -423,7 +480,7 @@ export async function runCli(
       },
       fetchImpl,
     );
-    if (flags.json) {
+    if (parseBooleanFlag("json", flags.json)) {
       io.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
     } else {
       io.stdout.write(
@@ -440,6 +497,11 @@ export async function runCli(
       writeConfig: flags["write-config"],
       installSkills: flags["install-skills"],
     });
+    if (out.client === "codex") {
+      io.stdout.write(codexToml(out.config));
+      for (const file of out.installedSkills) io.stdout.write(`# Installed skill: ${file}\n`);
+      return 0;
+    }
     io.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
     return 0;
   }

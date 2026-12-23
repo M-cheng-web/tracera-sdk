@@ -46,6 +46,13 @@ function toPosixPath(input) {
     .replace(/^(?:\.\/|\/)+/u, "");
 }
 
+/** A flag is on when bare or `true`, off when absent or `false`; anything else is a mistake. */
+export function parseBooleanFlag(name, value) {
+  if (value === undefined || value === false || value === "false") return false;
+  if (value === true || value === "true") return true;
+  throw new Error(`--${name} takes no value, true or false (received "${value}")`);
+}
+
 function isJsAssetPath(fileName) {
   return JS_FILE_PATTERN.test(fileName) && !fileName.endsWith(".map");
 }
@@ -230,6 +237,76 @@ export function buildDebugIdManifest(records) {
   };
 }
 
+function readManifestRecords(dir, manifestFileName) {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(path.join(dir, manifestFileName), "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw new Error(`Cannot read ${path.join(dir, manifestFileName)}: ${error.message}`);
+  }
+  const listed =
+    raw?.bundles && typeof raw.bundles === "object"
+      ? Object.entries(raw.bundles).map(([bundlePath, info]) => ({ ...info, bundlePath }))
+      : Array.isArray(raw?.entries)
+        ? raw.entries.map((entry) => ({ ...entry, mapFile: entry?.mapPath || entry?.mapFile }))
+        : [];
+  return listed
+    .filter((entry) => entry.bundlePath && entry.mapFile && entry.debugId)
+    .map(({ bundlePath, mapFile, debugId }) => ({ bundlePath, mapFile, debugId }));
+}
+
+function isOnDisk(dir, record) {
+  try {
+    const map = fs.readFileSync(path.join(dir, record.mapFile), "utf8");
+    return extractDebugIdFromSourceMap(map) === String(record.debugId).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Records of every build that wrote into a directory. Several entries, formats or
+ * compilers may share one output directory and would otherwise overwrite each other's manifest.
+ */
+const recordsByManifest = new Map();
+
+function mergeManifest(dir, manifestFileName, records) {
+  if (!dir) return buildDebugIdManifest(records);
+  const key = path.resolve(dir, manifestFileName);
+  const known = recordsByManifest.get(key) ?? new Map();
+  recordsByManifest.set(key, known);
+  let onDisk = null;
+  try {
+    onDisk = readManifestRecords(dir, manifestFileName);
+  } catch {
+    // Being replaced anyway.
+  }
+  for (const record of onDisk ?? []) {
+    if (!known.has(record.bundlePath)) known.set(record.bundlePath, record);
+  }
+  for (const record of records) known.set(record.bundlePath, record);
+  const own = new Set(records.map((record) => record.bundlePath));
+  return buildDebugIdManifest(
+    [...known.values()].filter((record) => own.has(record.bundlePath) || isOnDisk(dir, record)),
+  );
+}
+
+/** Parallel outputs may finish in any order, so the merged manifest is written once more after each. */
+function settleManifest(dir, manifestFileName) {
+  if (!dir) return;
+  const written = readManifestRecords(dir, manifestFileName);
+  if (!written) return;
+  const manifest = mergeManifest(dir, manifestFileName, written);
+  if (manifest.entries.length > written.length) {
+    fs.writeFileSync(
+      path.join(dir, manifestFileName),
+      `${JSON.stringify(manifest, null, 2)}\n`,
+      "utf8",
+    );
+  }
+}
+
 function makeRawAssetSource(content) {
   const buffer = Buffer.isBuffer(content)
     ? content
@@ -260,8 +337,26 @@ function makeRawAssetSource(content) {
 function createRollupCoreHooks(options = {}) {
   const manifestFileName = options.manifestFileName || DEFAULT_MANIFEST_FILENAME;
   const renderedDebugIds = new Map();
+  const sourceDigests = new Map();
+  const outputDir = (outputOptions) =>
+    outputOptions?.dir ?? (outputOptions?.file ? path.dirname(outputOptions.file) : null);
+  // The map embeds original sources that may differ while the rendered code does not
+  // (comments, types), and the map itself does not exist yet when the chunk is rendered.
+  const sourceSeed = (chunk) => {
+    const root = toPosixPath(process.cwd());
+    return (chunk?.moduleIds ?? Object.keys(chunk?.modules ?? {}))
+      .map((id) => `${toPosixPath(id).split(root).join("")}\0${sourceDigests.get(id) ?? ""}`)
+      .join("\0");
+  };
 
   return {
+    transform: {
+      order: "pre",
+      handler(code, id) {
+        sourceDigests.set(id, createHash("sha256").update(String(code)).digest("hex"));
+        return null;
+      },
+    },
     renderChunk: {
       order: "post",
       handler(code, chunk) {
@@ -270,7 +365,9 @@ function createRollupCoreHooks(options = {}) {
         const existing = extractDebugIdFromCode(code);
         const debugId =
           existing ??
-          computeDeterministicDebugId(`rollup\0${chunk?.name || fileName}\0${code}`);
+          computeDeterministicDebugId(
+            `rollup\0${chunk?.name || fileName}\0${code}\0${sourceSeed(chunk)}`,
+          );
         if (chunk?.fileName) renderedDebugIds.set(toPosixPath(chunk.fileName), debugId);
         if (chunk?.name) renderedDebugIds.set(`name:${chunk.name}`, debugId);
         const injected = injectDebugIdIntoCode(code, debugId, fileName);
@@ -279,7 +376,7 @@ function createRollupCoreHooks(options = {}) {
     },
     generateBundle: {
       order: "pre",
-      handler(_outputOptions, bundle) {
+      handler(outputOptions, bundle) {
         if (!bundle || typeof bundle !== "object") return;
         const records = [];
         for (const [assetName, output] of Object.entries(bundle)) {
@@ -343,7 +440,7 @@ function createRollupCoreHooks(options = {}) {
         }
 
         if (records.length > 0) {
-          const manifest = buildDebugIdManifest(records);
+          const manifest = mergeManifest(outputDir(outputOptions), manifestFileName, records);
           const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
           if (typeof this?.emitFile === "function") {
             this.emitFile({
@@ -362,6 +459,9 @@ function createRollupCoreHooks(options = {}) {
         }
       },
     },
+    writeBundle(outputOptions) {
+      settleManifest(outputDir(outputOptions), manifestFileName);
+    },
   };
 }
 
@@ -374,8 +474,7 @@ export function traceraViteSourceMapsPlugin(options = {}) {
   return {
     name: "tracera-sourcemaps",
     apply: "build",
-    renderChunk: hooks.renderChunk,
-    generateBundle: hooks.generateBundle,
+    ...hooks,
   };
 }
 
@@ -387,8 +486,7 @@ export function traceraRollupSourceMapsPlugin(options = {}) {
   const hooks = createRollupCoreHooks(options);
   return {
     name: "tracera-sourcemaps",
-    renderChunk: hooks.renderChunk,
-    generateBundle: hooks.generateBundle,
+    ...hooks,
   };
 }
 
@@ -455,7 +553,7 @@ export function traceraWebpackSourceMapsPlugin(options = {}) {
         }
 
         if (records.length > 0) {
-          const manifestJson = `${JSON.stringify(buildDebugIdManifest(records), null, 2)}\n`;
+          const manifestJson = `${JSON.stringify(mergeManifest(compiler.outputPath, manifestFileName, records), null, 2)}\n`;
           const manifestSource = makeRawAssetSource(manifestJson);
           if (typeof compilation.emitAsset === "function") {
             compilation.emitAsset(manifestFileName, manifestSource);
@@ -476,6 +574,9 @@ export function traceraWebpackSourceMapsPlugin(options = {}) {
           }
         },
       );
+      compiler.hooks.afterEmit?.tap("TraceraSourceMapsPlugin", () => {
+        settleManifest(compiler.outputPath, manifestFileName);
+      });
     },
   };
 }
@@ -491,13 +592,16 @@ export function traceraEsbuildSourceMapsPlugin(options = {}) {
   return {
     name: "tracera-sourcemaps",
     setup(build) {
+      // Tells on-disk builds apart from whatever else lives in the output directory.
+      if (build.initialOptions) build.initialOptions.metafile = true;
       build.onEnd((result) => {
         if (!result || (Array.isArray(result.errors) && result.errors.length > 0)) {
           return;
         }
         const initial = build.initialOptions || {};
+        const workingDir = initial.absWorkingDir || process.cwd();
         const baseDir = path.resolve(
-          initial.absWorkingDir || process.cwd(),
+          workingDir,
           initial.outdir || (initial.outfile ? path.dirname(initial.outfile) : "."),
         );
 
@@ -558,10 +662,16 @@ export function traceraEsbuildSourceMapsPlugin(options = {}) {
         }
 
         // Mode 2: On-disk build (`write !== false`).
+        const outputs = result.metafile
+          ? Object.keys(result.metafile.outputs)
+          : initial.outfile
+            ? [initial.outfile, `${initial.outfile}.map`]
+            : null;
         if (fs.existsSync(baseDir)) {
           injectDirectorySourceMaps({
             dir: baseDir,
             manifestFileName,
+            files: outputs?.map((file) => path.resolve(workingDir, file)),
           });
         }
       });
@@ -574,6 +684,8 @@ function walkFiles(directory, rootDir = directory) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
+      // Never build output: rewriting a dependency would also corrupt hard-linked package stores.
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
       results.push(...walkFiles(fullPath, rootDir));
     } else if (entry.isFile()) {
       results.push({
@@ -588,14 +700,20 @@ function walkFiles(directory, rootDir = directory) {
 /**
  * Injects paired deterministic debugIds across all JS + `.map` pairs in a build
  * directory (useful for standalone MiniApp/UniApp or post-build workflows) and
- * writes `tracera-debug-id-manifest.json`.
+ * writes `tracera-debug-id-manifest.json`. `files` limits it to the given absolute paths.
+ * Nothing is written unless every map can be read.
  */
 export function injectDirectorySourceMaps(options) {
   const dir = path.resolve(options.dir);
   const manifestFileName = options.manifestFileName || DEFAULT_MANIFEST_FILENAME;
-  const files = walkFiles(dir);
+  const files = options.files
+    ? options.files
+        .filter((fullPath) => fs.existsSync(fullPath))
+        .map((fullPath) => ({ fullPath, relativePath: toPosixPath(path.relative(dir, fullPath)) }))
+    : walkFiles(dir);
   const fileSet = new Set(files.map((item) => item.relativePath));
   const records = [];
+  const writes = [];
 
   for (const file of files) {
     if (!file.relativePath.endsWith(".map")) continue;
@@ -612,14 +730,15 @@ export function injectDirectorySourceMaps(options) {
 
     if (hasJs) {
       const updatedJs = injectDebugIdIntoCode(jsRaw, debugId, bundlePath);
-      if (updatedJs !== jsRaw) {
-        fs.writeFileSync(jsPath, updatedJs, "utf8");
-      }
+      if (updatedJs !== jsRaw) writes.push([jsPath, updatedJs]);
     }
-    const updatedMap = injectDebugIdIntoSourceMap(mapRaw, debugId);
-    if (updatedMap !== mapRaw) {
-      fs.writeFileSync(file.fullPath, updatedMap, "utf8");
+    let updatedMap;
+    try {
+      updatedMap = injectDebugIdIntoSourceMap(mapRaw, debugId);
+    } catch (error) {
+      throw new Error(`Invalid source map ${file.relativePath}: ${error.message}`);
     }
+    if (updatedMap !== mapRaw) writes.push([file.fullPath, updatedMap]);
     records.push({
       bundlePath,
       mapFile: file.relativePath,
@@ -627,7 +746,9 @@ export function injectDirectorySourceMaps(options) {
     });
   }
 
-  const manifest = buildDebugIdManifest(records);
+  for (const [target, content] of writes) fs.writeFileSync(target, content, "utf8");
+
+  const manifest = mergeManifest(dir, manifestFileName, records);
   if (records.length > 0) {
     fs.writeFileSync(
       path.join(dir, manifestFileName),
@@ -928,6 +1049,28 @@ function stripSourceMapFiles(dir, mapEntries, stripComment) {
   return deleted;
 }
 
+/** A map the manifest does not know would neither be uploaded nor removed from the published files. */
+function assertManifestCoversMaps(dir, manifest, onWarn = console.warn) {
+  const listed = new Set(manifest.entries.map((entry) => entry.mapPath));
+  const unlisted = walkFiles(dir)
+    .map((file) => file.relativePath)
+    .filter((file) => file.endsWith(".map") && !listed.has(file));
+  const isScript = (file) => isJsAssetPath(file.slice(0, -".map".length));
+  const scripts = unlisted.filter(isScript);
+  if (scripts.length > 0) {
+    throw new Error(
+      `${scripts.length} source map(s) in ${dir} are missing from the debug id manifest and would stay public: ${scripts.join(", ")}. ` +
+        "Remove leftovers of earlier builds, or run `inject --dir` to include them.",
+    );
+  }
+  const others = unlisted.filter((file) => !isScript(file));
+  if (others.length > 0) {
+    onWarn(
+      `[tracera-sourcemaps] WARNING: ${others.length} non-script source map(s) are neither uploaded nor removed: ${others.join(", ")}`,
+    );
+  }
+}
+
 /**
  * Packages `.map` files + manifest into a streaming ZIP, uploads via
  * `POST /api/symbols/upload-tickets` -> `PUT /api/symbols/uploads/:ticketId` ->
@@ -956,37 +1099,16 @@ export async function uploadSourceMaps(options) {
   const releaseVersion = String(options.releaseVersion || "").trim();
   const strip = options.strip === true;
   const stripComment = options.stripComment === true;
-  const fetchImpl = options.fetch || globalThis.fetch;
+  // A redirect would forward the symbol key to another origin; the 3xx is reported as a failure instead.
+  const fetchImpl = (url, init) =>
+    (options.fetch || globalThis.fetch)(url, { ...init, redirect: "manual" });
 
   // Read existing manifest or build from `.map` files on disk.
-  const manifestPath = path.join(dir, manifestFileName);
+  const manifestRecords = readManifestRecords(dir, manifestFileName);
   let manifest;
-  if (fs.existsSync(manifestPath)) {
-    const rawManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-    const records = [];
-    if (rawManifest?.bundles && typeof rawManifest.bundles === "object") {
-      for (const [bundlePath, info] of Object.entries(rawManifest.bundles)) {
-        if (info?.debugId && info?.mapFile) {
-          records.push({
-            bundlePath,
-            mapFile: info.mapFile,
-            debugId: info.debugId,
-          });
-        }
-      }
-    } else if (Array.isArray(rawManifest?.entries)) {
-      for (const entry of rawManifest.entries) {
-        const mapFile = entry.mapPath || entry.mapFile;
-        if (entry?.bundlePath && mapFile && entry?.debugId) {
-          records.push({
-            bundlePath: entry.bundlePath,
-            mapFile,
-            debugId: entry.debugId,
-          });
-        }
-      }
-    }
-    manifest = buildDebugIdManifest(records);
+  if (manifestRecords) {
+    manifest = buildDebugIdManifest(manifestRecords);
+    assertManifestCoversMaps(dir, manifest, options.onWarn);
   } else {
     const discovered = walkFiles(dir)
       .filter((item) => item.relativePath.endsWith(".map"))
@@ -1031,10 +1153,7 @@ export async function uploadSourceMaps(options) {
       missingSourcesContent.length > 5
         ? ` (+${missingSourcesContent.length - 5} more)`
         : "";
-    const warn =
-      typeof options.onWarn === "function"
-        ? options.onWarn
-        : (msg) => console.warn(msg);
+    const warn = options.onWarn ?? console.warn;
     warn(
       `[tracera-sourcemaps] WARNING: ${missingSourcesContent.length} source map(s) lack embedded sourcesContent (${sample}${suffix}). Stack frames can still be symbolicated, but Tracera server-side codeFrame and AI read_source_slice require embedded sourcesContent.`,
     );
@@ -1174,20 +1293,27 @@ export async function uploadSourceMaps(options) {
 // --- CLI Entrypoint ---
 
 function parseCliArgs(argv) {
+  const booleans = { strip: "strip", "strip-comment": "stripComment" };
   const args = { _: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (token === "--strip") {
-      args.strip = true;
-    } else if (token === "--strip-comment") {
-      args.stripComment = true;
-    } else if (token.startsWith("--") && i + 1 < argv.length) {
-      const key = token.slice(2);
-      args[key] = argv[i + 1];
-      i += 1;
-    } else {
+    if (!token.startsWith("--")) {
       args._.push(token);
+      continue;
     }
+    const separator = token.indexOf("=");
+    const name = token.slice(2, separator === -1 ? undefined : separator);
+    let value = separator === -1 ? undefined : token.slice(separator + 1);
+    if (Object.hasOwn(booleans, name)) {
+      args[booleans[name]] = parseBooleanFlag(name, value ?? true);
+      continue;
+    }
+    if (value === undefined) {
+      i += 1;
+      value = argv[i];
+    }
+    if (value === undefined) throw new Error(`--${name} requires a value`);
+    args[name] = value;
   }
   return args;
 }

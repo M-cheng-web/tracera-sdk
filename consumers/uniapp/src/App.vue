@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { onHide, onLaunch, onShow } from "@dcloudio/uni-app";
+import { onLaunch } from "@dcloudio/uni-app";
 import { tracera } from "./tracera";
 
 onLaunch(() => tracera.onAppLaunch("cold"));
-onShow(() => tracera.onAppShow());
-onHide(() => void tracera.onAppHide());
+// The SDK already listens to uni.onAppShow and uni.onAppHide.
 </script>
 
 <style>

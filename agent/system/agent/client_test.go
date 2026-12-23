@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"github.com/M-cheng-web/tracera-sdk/agent/system/internal/common"
 	"github.com/fxamacker/cbor/v2"
+	"github.com/lxzan/gws"
+	"net"
 	"testing"
 
 	traceraagent "github.com/M-cheng-web/tracera-sdk/agent/system"
@@ -14,6 +16,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 )
+
+func TestCloseEventReadsCloseCodesNotErrorText(t *testing.T) {
+	for _, port := range []int{41008, 51013} {
+		networkError := &net.OpError{Op: "read", Net: "tcp", Source: &net.TCPAddr{IP: net.IPv4(10, 0, 0, 8), Port: port}, Err: net.ErrClosed}
+		require.Equal(t, WebSocketDisconnect, closeEvent(networkError))
+	}
+	require.Equal(t, WebSocketDisconnect, closeEvent(nil))
+	require.Equal(t, WebSocketDisconnect, closeEvent(&gws.CloseError{Code: 1011, Reason: []byte("1008")}))
+	require.Equal(t, WebSocketAccessRejected, closeEvent(&gws.CloseError{Code: 1008}))
+	require.Equal(t, WebSocketAccessPaused, closeEvent(&gws.CloseError{Code: 1013}))
+	require.Equal(t, WebSocketAccessPaused, closeEvent(&gws.CloseError{Code: 1008, Reason: []byte("ACCESS_PAUSED")}))
+}
 
 func TestWebSocketClientRequiresConnectionProfile(t *testing.T) {
 	instance := createTestAgent(t)

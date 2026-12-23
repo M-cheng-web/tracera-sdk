@@ -6,6 +6,7 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "miniprogram": "miniprogram_dist",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -13,11 +14,11 @@
       "require": "./dist/index.cjs"
     }
   },
-  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
+  "files": ["dist", "miniprogram_dist", "README.md", "LICENSE", "NOTICE"],
   "sideEffects": false,
   "scripts": {
-    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean --external @tracera/protocol",
-    "clean": "rimraf dist",
+    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean --external @tracera/protocol && node ../../scripts/miniprogram-dist.mjs",
+    "clean": "rimraf dist miniprogram_dist",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prepack": "node ../../scripts/package-metadata.mjs prepare .",
     "postpack": "node ../../scripts/package-metadata.mjs clean ."

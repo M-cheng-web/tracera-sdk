@@ -55,30 +55,35 @@ const REDACTED = "[REDACTED]";
 const SENSITIVE_KEY_RE =
   /(?:pass(?:word|wd|phrase)?|secret|token|authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?key|symbol[_-]?key|credential|private[_-]?key|x-csrf|xsrf|session[_-]?id|jwt|bearer)/iu;
 const SENSITIVE_INLINE_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu;
+// Matches `key=value`, `key: value`, and quoted JSON pairs, including escaped or truncated JSON.
 const SENSITIVE_KV_RE =
-  /((?:password|passwd|secret|token|authorization|cookie|api[_-]?key|access[_-]?key|symbol[_-]?key)\s*[=:]\s*)([^\s&;,"']+)/giu;
+  /((?:password|passwd|passphrase|secret|token|authorization|cookie|api[_-]?key|access[_-]?key|symbol[_-]?key|private[_-]?key|credential|session[_-]?id|jwt)[\w-]{0,64}(?:\\{0,3}["'])?\s{0,8}[=:]\s{0,8})(\\{0,3}"(?:[^"\\]|\\[^"])*(?:\\{0,3}"|$)|'[^']*(?:'|$)|(?:(?:Basic|Bearer|Digest)\s+)?[^\s&;,"'{}[\]]+)/giu;
+const MAX_REDACTION_DEPTH = 6;
 
 const isSensitiveKey = (k: unknown): boolean =>
   typeof k === "string" && SENSITIVE_KEY_RE.test(k);
 
 function redactText(input: string): string {
-  const s = input
-    .replace(SENSITIVE_INLINE_RE, `$1${REDACTED}`)
-    .replace(SENSITIVE_KV_RE, `$1${REDACTED}`);
-  if (s.startsWith("{") || s.startsWith("[")) {
+  if (/^\s*[{[]/u.test(input)) {
     try {
-      return JSON.stringify(redactValue(JSON.parse(s), 0, new WeakSet()));
+      return JSON.stringify(redactValue(JSON.parse(input), 0, new WeakSet()));
     } catch {
-      return s;
+      // Truncated or JSON-like text still goes through pattern redaction below.
     }
   }
-  return s;
+  return input
+    .replace(SENSITIVE_INLINE_RE, `$1${REDACTED}`)
+    .replace(SENSITIVE_KV_RE, (_match, prefix: string, value: string) => {
+      const quote = /^\\{0,3}["']/u.exec(value)?.[0] ?? "";
+      return `${prefix}${quote}${REDACTED}${quote}`;
+    });
 }
 
 function redactValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
-  if (depth > 6 || value == null) return value;
+  if (value == null) return value;
   if (typeof value === "string") return redactText(value);
-  if (typeof value !== "object" || seen.has(value)) return value;
+  if (typeof value !== "object") return value;
+  if (depth > MAX_REDACTION_DEPTH || seen.has(value)) return REDACTED;
   seen.add(value);
   try {
     if (Array.isArray(value)) {
@@ -108,8 +113,14 @@ function redactHeaders(headers: unknown): unknown {
     : headers;
 }
 
+function redactFragment(hash: string): string {
+  return hash.replace(/([#?&])([^=&#?]+)=([^&#]*)/gu, (pair, separator: string, key: string) =>
+    isSensitiveKey(key) ? `${separator}${key}=${encodeURIComponent(REDACTED)}` : pair,
+  );
+}
+
 function redactUrl(rawUrl: string): string {
-  if (!rawUrl.includes("?")) return rawUrl;
+  if (!/[?#@]/u.test(rawUrl)) return rawUrl;
   try {
     const u = new URL(rawUrl, globalThis.location?.href ?? "https://localhost/");
     let changed = false;
@@ -119,8 +130,18 @@ function redactUrl(rawUrl: string): string {
         changed = true;
       }
     }
+    if (u.username || u.password) {
+      u.username = "";
+      u.password = "";
+      changed = true;
+    }
+    const hash = redactFragment(u.hash);
+    if (hash !== u.hash) {
+      u.hash = hash;
+      changed = true;
+    }
     if (!changed) return rawUrl;
-    return /^https?:\/\//iu.test(rawUrl) ? u.toString() : `${u.pathname}${u.search}${u.hash}`;
+    return /^(?:https?|wss?):\/\//iu.test(rawUrl) ? u.toString() : `${u.pathname}${u.search}${u.hash}`;
   } catch {
     return redactText(rawUrl);
   }
@@ -159,6 +180,17 @@ export function createDefaultPageSpyDataProcessor() {
         }
       } catch {
         // Ignore redaction errors to preserve storage inspection.
+      }
+      return true;
+    },
+    database(data: Record<string, unknown>) {
+      if (!data || typeof data !== "object") return true;
+      try {
+        if (data.action === "get" && data.data != null) {
+          data.data = redactValue(data.data, 0, new WeakSet());
+        }
+      } catch {
+        // Ignore redaction errors to preserve database inspection.
       }
       return true;
     },

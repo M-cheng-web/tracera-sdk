@@ -13,14 +13,15 @@
 1. **同意后初始化（Consent-First）**：
    - 切勿在用户同意《隐私政策》之前调用 `createTracera(...)`、Android `TraceraClient.start(context, options)`、Swift `TraceraClient(options:)` 或 Objective-C `[TRCTracera startWithServerURL:accessKey:error:]`。
    - 推荐将初始化封装在统一的隐私授权回调中，在用户点击“同意”或本地已持久化有效同意标记后再创建客户端实例；未同意期间 SDK 不应注册任何全局监听或发起网络请求。
-   - 如需在应用启动时预建实例并等待用户授权，可传入 `optOut: true`（静默不写任何本地存储、不发请求），待用户点击“同意”后再调用 `client.optIn()`；用户撤回同意时可随时调用 `client.optOut()` 立即停止采集并清空内存队列，或调用 `client.destroy()` 彻底释放资源。
+   - 如需在应用启动时预建实例并等待用户授权，可传入 `optOut: true`（静默不写任何本地存储、不发请求），待用户点击“同意”后再调用 `client.optIn()`；用户撤回同意时可随时调用 `client.optOut()` 立即停止采集并清空内存队列，或调用 `client.destroy()` 彻底释放资源。原生端的 `optOut()` 还会删除本机全部未上报数据（含崩溃记录），见[隐私退出](./native.md#隐私退出)。
+   - 微信小程序须在调用 `App(...)` 与 `Page(...)` 之前创建实例，否则页面与生命周期不会被自动采集；需要等待用户同意时，先以 `optOut: true` 创建，同意后调用 `optIn()`。以 `Component(...)` 定义的页面不会自动采集，请在页面显示时调用 `reportPageView({ route })`。
    - 用户登出业务账号时应调用 `client.clearUser()`（Browser 同步广播同源标签页强制轮转 `sessionId` 并清空面包屑），避免跨账号串号或录屏残留。
 2. **第三方 SDK 与数据驻留清单披露**：
    - Tracera 采用**客户自有服务器自部署**架构，SDK 采集的遥测数据仅发送至客户自行配置的 `serverUrl`（客户自有域名与服务器），不会向 Tracera 官方服务器回传任何终端用户业务数据。
    - 在业务方的《隐私政策》与小程序隐私声明中，建议如实说明收集的技术故障排查信息类别（设备型号/系统版本、页面路径、匿名会话标识、错误堆栈、经用户授权的脱敏录屏或实时诊断会话）及用途（仅用于故障定位与性能优化）。
 3. **敏感信息最小化与脱敏清单**：
    - 切勿将手机号、身份证号、邮箱、银行卡号或明文账号直接写入 `userId`（建议使用业务内部不可逆 Hash 或内部数字/UUID 标识）。
-   - 使用 `@tracera/plugin-record-screen` 录屏时，除默认输入框脱敏外，务必为包含个人敏感信息或业务机密的 DOM 区域添加屏蔽标记（如 `rr-block` / `rr-ignore`），并在测试环境实测回放确认无明文泄露。
+   - 使用 `@tracera/plugin-record-screen` 录屏时，除默认输入框脱敏外，务必为包含个人敏感信息或业务机密的 DOM 区域添加标记：`data-tracera-block` 屏蔽整个区域，`data-tracera-mask` 遮蔽其中文字，并在测试环境实测回放确认无明文泄露。
    - 使用 `@tracera/plugin-page-spy` 远程调试时，保持默认的用户显式授权弹窗机制，严禁绕过终端用户确认静默开启实时调试房间。
    - 微信小程序与小游戏发布前，必须将客户自有 Tracera 采集域名（HTTPS + 已备案域名）配置到微信公众平台 `request` 合法域名列表。
 
@@ -36,10 +37,21 @@
 - 最终请求 Header：32 项，名称 128 字符，单值 8 KiB，合计 32 KiB。
 - Beacon 扩展：4 KiB。
 - 本地诊断：64 个不同 Code，每个只保留一条截断后的最新 Message；不保留日志历史。
-- Collect：在调用方有界 Flush 预算内只尝试一次，Transport 超时 5 秒。
-- Recorder 保留的规范 Replay Data：默认 **1.5 MiB** UTF-8（可配置 128 KiB 至 4 MiB），`checkoutEveryNms` 默认 25 秒；完整 Artifact Upload Body（Gzip 压缩后）：默认 512 KiB（可配置 128 KiB 至 4 MiB）。JavaScript Engine 对象开销不属于该字节契约。
+- Collect：在调用方有界 Flush 预算内发送，Transport 超时 5 秒，见[发送与重试](#发送与重试)。
+- Recorder 保留的规范 Replay Data：默认 **1.5 MiB** UTF-8（可配置 128 KiB 至 4 MiB），每 25 秒或每 1,000 个录制事件重拍一次全量快照；完整 Artifact Upload Body（Gzip 压缩后）：默认 512 KiB（可配置 128 KiB 至 4 MiB）。JavaScript Engine 对象开销不属于该字节契约。
 
 Browser IIFE gzip 预算为 55 KiB，UniApp Core 为 40 KiB。官方插件依赖采用动态导入，不进入 Browser Core。
+
+## 发送与重试
+
+| 端 | 压缩 | 重试 | 失败后 |
+| --- | --- | --- | --- |
+| Browser、H5、Electron Renderer | ≥ 2 KiB 且运行时支持 `CompressionStream` 时使用 gzip | 仅 `429` 与 `503`，最多再试两次，间隔从 250 毫秒起、不超过 2 秒；`Retry-After` 更长时丢弃该批，并暂停发送到该时刻 | 不保留该批事件 |
+| Browser 页面隐藏 `keepalive` 与退出 Beacon | 无 | 不重试 | 不保留 |
+| 微信小程序、小游戏、UniApp | 无 | 不重试，也不处理 `Retry-After` | 不保留该批事件 |
+| iOS、Android 原生 | ≥ 2 KiB 时使用 gzip | 写入磁盘 Outbox 持久重试，不早于 `Retry-After`，规则见[持久发送](./native.md#持久发送) | 保留至送达、过期或被判定无效 |
+
+服务端回执因 64 KiB 上限被截断时，Browser、小程序与 UniApp 会把未出现在回执中的事件重新入队，次数有上限。
 
 ## 故障排查
 
@@ -53,7 +65,7 @@ Browser IIFE gzip 预算为 55 KiB，UniApp Core 为 40 KiB。官方插件依赖
 
 **请求到达网络前被取消** —— 在 `getDiagnostics()` 中检查 `REQUEST_HEADERS_HOOK_FAILED` 或 `BEFORE_BEACON_FAILED`。认证 Hook 无效或抛错时，本次尝试按失败关闭，绝不会恢复默认凭据。
 
-**请求失败后没有重试** —— 所有状态与网络错误均如此设计。SDK 不保证完整性，也不保留失败批次。
+**请求失败后没有重试** —— Browser 只对 `429` 与 `503` 做有限重试，小程序与 UniApp 不重试，见[发送与重试](#发送与重试)。这些端不保证完整性，也不保留失败批次。
 
 **没有 PageSpy 入口** —— 安装并 `use` 插件，确认一次成功的普通 Collect 携带 Presence，且服务端返回严格 Room Control。不存在轮询路由。
 

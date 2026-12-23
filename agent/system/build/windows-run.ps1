@@ -11,7 +11,10 @@ New-Item -ItemType Directory -Force -Path $dataDir, $logDir | Out-Null
 $env:TRACERA_AGENT_DATA_DIR = $dataDir
 
 try {
-    & $binary --profile $profile >> $log 2>&1
+    # Windows PowerShell 5.1 turns the first redirected stderr line into a terminating error
+    # under "Stop", and the Agent logs to stderr. Its exit code is the only failure signal.
+    $ErrorActionPreference = "Continue"
+    & $binary --profile $profile 2>&1 | ForEach-Object { "$_" } | Out-File -FilePath $log -Append -Encoding utf8
     exit $LASTEXITCODE
 }
 catch {

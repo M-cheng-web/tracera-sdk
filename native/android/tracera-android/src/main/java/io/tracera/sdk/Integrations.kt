@@ -137,17 +137,19 @@ internal object NetworkStatusIntegration {
 }
 
 internal object UncaughtExceptionIntegration {
-    private const val RECORD_VERSION = 1
+    private const val RECORD_VERSION = 2
+    private const val MAX_REPORT_ID_BYTES = 120
     private const val MAX_NAME_BYTES = 300
     private const val MAX_MESSAGE_BYTES = 2_000
     private const val MAX_STACK_BYTES = 32_000
 
-    fun installHandlerOnly(directory: File): (() -> Unit) {
+    /** [reportId] is read at crash time; `null` means nothing may be recorded. */
+    fun installHandlerOnly(directory: File, reportId: () -> String?): (() -> Unit) {
         val record = File(directory, "pending-java-crash.bin")
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         val recorded = AtomicBoolean(false)
         val handler = Thread.UncaughtExceptionHandler { thread, error ->
-            if (recorded.compareAndSet(false, true)) persist(record, error)
+            reportId()?.let { id -> if (recorded.compareAndSet(false, true)) persist(record, error, id) }
             previous?.uncaughtException(thread, error)
         }
         Thread.setDefaultUncaughtExceptionHandler(handler)
@@ -176,7 +178,7 @@ internal object UncaughtExceptionIntegration {
         return sb.toString()
     }
 
-    internal fun persist(file: File, error: Throwable) {
+    internal fun persist(file: File, error: Throwable, reportId: String = "") {
         runCatching {
             val temporary = File(file.parentFile, ".${file.name}.tmp")
             try {
@@ -187,6 +189,7 @@ internal object UncaughtExceptionIntegration {
                         writeText(output, error.javaClass.name, MAX_NAME_BYTES)
                         writeText(output, error.message ?: error.javaClass.simpleName, MAX_MESSAGE_BYTES)
                         writeText(output, formatJavaThrowableStack(error), MAX_STACK_BYTES)
+                        writeText(output, reportId, MAX_REPORT_ID_BYTES)
                         output.flush()
                         stream.fd.sync()
                     }
@@ -202,42 +205,48 @@ internal object UncaughtExceptionIntegration {
         }
     }
 
-    internal fun consume(client: TraceraClient, file: File, sidecar: CrashSidecar? = null) {
-        if (!file.isFile) return
-        if (file.length() !in 1..(MAX_NAME_BYTES + MAX_MESSAGE_BYTES + MAX_STACK_BYTES + 64).toLong()) {
+    /** Returns when the crash occurred once it is stored. */
+    internal fun consume(client: TraceraClient, file: File, sidecar: CrashSidecar? = null): Long? {
+        if (!file.isFile) return null
+        if (file.length() !in 1..(MAX_NAME_BYTES + MAX_MESSAGE_BYTES + MAX_STACK_BYTES + MAX_REPORT_ID_BYTES + 64).toLong()) {
             file.delete()
-            return
+            return null
         }
+        var reportId = ""
         val parsed = runCatching {
             DataInputStream(FileInputStream(file)).use { input ->
-                check(input.readInt() == RECORD_VERSION)
+                val version = input.readInt()
+                check(version in 1..RECORD_VERSION)
                 val occurredAt = input.readLong()
                 check(occurredAt > 0)
                 val name = readText(input, MAX_NAME_BYTES)
                 val message = readText(input, MAX_MESSAGE_BYTES)
                 val stack = readText(input, MAX_STACK_BYTES)
+                if (version >= 2) reportId = readText(input, MAX_REPORT_ID_BYTES)
                 check(input.read() == -1)
                 Triple(occurredAt, name to message, stack)
             }
         }.getOrNull()
         if (parsed == null) {
             file.delete()
-            return
+            return null
         }
+        // Evidence written for another crash would attribute this one to the wrong user and session.
+        val evidence = sidecar?.takeIf { reportId.isEmpty() || it.crashReportId == reportId }
         val committed = client.commitCrashRecoverySynchronously(
             errorName = parsed.second.first,
             message = parsed.second.second,
             mechanism = "uncaught_exception",
             stack = parsed.third,
             frames = emptyList(),
-            crashReportId = sidecar?.crashReportId ?: "crash-${java.util.UUID.randomUUID().toString().lowercase()}",
+            crashReportId = reportId.ifEmpty { null } ?: evidence?.crashReportId ?: "crash-${java.util.UUID.randomUUID().toString().lowercase()}",
             occurredAt = parsed.first,
-            sidecar = sidecar,
+            sidecar = evidence,
         )
         // Crash-safe recovery: ONLY delete pending Java crash file AFTER SQLite WAL COMMIT succeeds.
-        if (committed) {
-            file.delete()
-        }
+        if (!committed) return null
+        file.delete()
+        return parsed.first
     }
 
     private fun writeText(output: DataOutputStream, value: String, maximum: Int) {
@@ -259,7 +268,8 @@ internal class AnrIntegration(
     private val client: TraceraClient,
     private val probeIntervalMs: Long = 2_000,
     private val minimumReportIntervalMs: Long = 60_000,
-    private val now: () -> Long = System::currentTimeMillis,
+    // Excludes deep sleep, during which the main thread cannot respond either.
+    private val now: () -> Long = SystemClock::uptimeMillis,
     private val postToMain: ((() -> Unit) -> Unit) = { callback ->
         Handler(Looper.getMainLooper()).post(callback)
     },
@@ -268,7 +278,8 @@ internal class AnrIntegration(
     private val paused = AtomicBoolean(false)
     private val acknowledged = AtomicLong(0)
     private val generation = AtomicLong(0)
-    private val lastReported = AtomicLong(0)
+    private val lastReported = AtomicLong(-minimumReportIntervalMs)
+    private val maximumProbeMs = probeIntervalMs + maxOf(1_000L, probeIntervalMs / 2)
     private var thread: Thread? = null
 
     fun setPaused(value: Boolean) {
@@ -292,6 +303,8 @@ internal class AnrIntegration(
                 if (paused.get()) continue
                 if (runCatching { Debug.isDebuggerConnected() }.getOrDefault(false)) continue
                 val observedAt = now()
+                // This thread was suspended as well: the whole process was, not the main thread.
+                if (observedAt - startedAt !in 0..maximumProbeMs) continue
                 val previous = lastReported.get()
                 if (acknowledged.get() < value && observedAt - previous >= minimumReportIntervalMs && lastReported.compareAndSet(previous, observedAt)) {
                     val mainThread = Looper.getMainLooper().thread
@@ -309,59 +322,97 @@ internal class AnrIntegration(
     }
 }
 
-internal object ApplicationExitInfoIntegration {
-    private const val MARKER_FILE = "last-exit-info-ts"
+/** What the platform remembers about one earlier process, newest known facts only. */
+internal data class HistoricalExit(
+    val processName: String?,
+    val timestamp: Long,
+    val reason: Int,
+    val status: Int,
+    val importance: Int,
+    val description: String?,
+    val pssKb: Long?,
+    val rssKb: Long?,
+    val trace: () -> String?,
+)
 
-    fun inspectAndReport(application: Application, storageRoot: File, client: TraceraClient, sidecar: CrashSidecar?) {
+internal object ApplicationExitInfoIntegration {
+    const val MARKER_FILE = "last-exit-info-ts"
+    /** A handler record and the platform's record of the same crash are written moments apart. */
+    private const val SAME_CRASH_WINDOW_MS = 10_000L
+
+    fun inspectAndReport(application: Application, storageRoot: File, client: TraceraClient, sidecar: CrashSidecar?, recoveredAt: List<Long>) {
         if (android.os.Build.VERSION.SDK_INT < 30) return
         runCatching {
             val am = application.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
-            val marker = File(storageRoot, MARKER_FILE)
-            val lastProcessed = runCatching { marker.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull() ?: 0L }.getOrDefault(0L)
-            val exits = am.getHistoricalProcessExitReasons(application.packageName, 0, 10)
-                .filter { it.timestamp > lastProcessed }
-                .sortedBy { it.timestamp }
-            var maxSeen = lastProcessed
-            for (info in exits) {
-                if (info.timestamp > maxSeen) maxSeen = info.timestamp
-                val mapped: Triple<String, String, String>? = when (info.reason) {
-                    ApplicationExitInfo.REASON_CRASH_NATIVE -> Triple("native_crash", "ApplicationExitNativeCrash", "application_exit_info")
-                    ApplicationExitInfo.REASON_CRASH -> Triple("native_crash", "ApplicationExitCrash", "application_exit_info")
-                    ApplicationExitInfo.REASON_ANR -> Triple("anr", "ApplicationExitAnr", "application_exit_info")
-                    ApplicationExitInfo.REASON_LOW_MEMORY -> Triple("native_crash", "ApplicationExitLowMemory", "application_exit_info_lmk")
-                    else -> null
-                }
-                if (mapped == null) continue
-                val (eventName, errorName, mechanism) = mapped
-                val traceText = runCatching {
-                    info.traceInputStream?.bufferedReader()?.use { it.readText().take(32_000) }
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: (info.description ?: "Process exited with reason=${info.reason} status=${info.status}")
-                val reasonLabel = when (info.reason) {
-                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "REASON_CRASH_NATIVE"
-                    ApplicationExitInfo.REASON_CRASH -> "REASON_CRASH"
-                    ApplicationExitInfo.REASON_ANR -> "REASON_ANR"
-                    ApplicationExitInfo.REASON_LOW_MEMORY -> "REASON_LOW_MEMORY"
-                    else -> "REASON_${info.reason}"
-                }
-                client.commitApplicationExitInfo(
-                    eventName = eventName,
-                    errorName = errorName,
-                    message = info.description?.take(2_000) ?: "Historical process exit: $reasonLabel",
-                    mechanism = mechanism,
-                    stack = traceText,
-                    occurredAt = info.timestamp,
-                    exitReason = reasonLabel,
-                    exitStatus = info.status,
+            val exits = am.getHistoricalProcessExitReasons(application.packageName, 0, 10).map { info ->
+                HistoricalExit(
+                    processName = info.processName,
+                    timestamp = info.timestamp,
+                    reason = info.reason,
+                    status = info.status,
                     importance = info.importance,
+                    description = info.description,
                     pssKb = info.pss.takeIf { it >= 0 },
                     rssKb = info.rss.takeIf { it >= 0 },
-                    sidecar = sidecar,
+                    trace = { info.traceInputStream?.bufferedReader()?.use { it.readText().take(32_000) } },
                 )
             }
-            if (maxSeen > lastProcessed) {
-                runCatching { marker.writeText(maxSeen.toString()) }
-            }
+            report(exits, TraceraClient.currentProcessName(application) ?: application.packageName, storageRoot, client, sidecar, recoveredAt)
+        }.onFailure { client.recordDiagnostic("EXIT_INFO_INTEGRATION_FAILED", it.message) }
+    }
+
+    internal fun report(
+        exits: List<HistoricalExit>,
+        processName: String,
+        storageRoot: File,
+        client: TraceraClient,
+        sidecar: CrashSidecar?,
+        recoveredAt: List<Long>,
+    ) {
+        val marker = File(storageRoot, MARKER_FILE)
+        val lastProcessed = runCatching { marker.takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull() }.getOrNull()
+        val own = exits.filter { it.processName == null || it.processName == processName }.sortedBy { it.timestamp }
+        if (lastProcessed == null) {
+            // Exits from before the SDK was installed are not this SDK's to report.
+            runCatching { marker.writeText((own.lastOrNull()?.timestamp ?: 0L).toString()) }
+            return
         }
+        var processed: Long = lastProcessed
+        for (info in own) {
+            if (info.timestamp <= lastProcessed) continue
+            // Stop at the first failure so that this exit and later ones are tried again.
+            if (!reportOne(info, client, sidecar.takeIf { info === own.last() }, recoveredAt)) break
+            processed = info.timestamp
+        }
+        if (processed > lastProcessed) runCatching { marker.writeText(processed.toString()) }
+    }
+
+    private fun reportOne(info: HistoricalExit, client: TraceraClient, sidecar: CrashSidecar?, recoveredAt: List<Long>): Boolean {
+        // REASON_LOW_MEMORY is the system reclaiming memory, not a crash. It has no event name in
+        // the protocol yet, so it is not reported.
+        val (eventName, errorName, reasonLabel) = when (info.reason) {
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> Triple("native_crash", "ApplicationExitNativeCrash", "REASON_CRASH_NATIVE")
+            ApplicationExitInfo.REASON_CRASH -> Triple("native_crash", "ApplicationExitCrash", "REASON_CRASH")
+            ApplicationExitInfo.REASON_ANR -> Triple("anr", "ApplicationExitAnr", "REASON_ANR")
+            else -> return true
+        }
+        if (eventName == "native_crash" && recoveredAt.any { kotlin.math.abs(it - info.timestamp) <= SAME_CRASH_WINDOW_MS }) return true
+        // Only ANR traces are text; a native crash carries a binary tombstone.
+        val trace = if (info.reason == ApplicationExitInfo.REASON_ANR) runCatching(info.trace).getOrNull()?.takeIf(String::isNotBlank) else null
+        return client.commitApplicationExitInfo(
+            eventName = eventName,
+            errorName = errorName,
+            message = info.description ?: "Historical process exit: $reasonLabel",
+            mechanism = "application_exit_info",
+            stack = trace ?: info.description ?: "Process exited with reason=${info.reason} status=${info.status}",
+            occurredAt = info.timestamp,
+            exitReason = reasonLabel,
+            exitStatus = info.status,
+            importance = info.importance,
+            pssKb = info.pssKb,
+            rssKb = info.rssKb,
+            sidecar = sidecar,
+        )
     }
 }
 

@@ -74,7 +74,7 @@ mkdir "$task_tmp/fake-bin"
 cat > "$task_tmp/fake-bin/systemctl" <<'EOF'
 #!/usr/bin/env sh
 case "$1" in
-  is-active|stop|daemon-reload) exit 0 ;;
+  is-active|stop|disable|daemon-reload) exit 0 ;;
   enable)
     count_file=${TRACERA_AGENT_FAKE_SYSTEMCTL_COUNT:?}
     count=0

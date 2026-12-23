@@ -145,7 +145,7 @@ try {
   }
   const mainObject = path.join(directory, "main.o");
   await execFile("clang", ["-g", "-O0", "-c", mainSource, "-o", mainObject]);
-  await execFile("clang", [...objects, mainObject, "-framework", "Foundation", "-o", binary]);
+  await execFile("clang", [...objects, mainObject, "-framework", "Foundation", "-lz", "-o", binary]);
   await execFile("dsymutil", [binary, "-o", dsym]);
 
   await execFile(cli, [

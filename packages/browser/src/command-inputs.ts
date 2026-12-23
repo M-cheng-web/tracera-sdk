@@ -42,7 +42,12 @@ export function buildTrackCandidate(
   options: Readonly<{ attributes?: JsonObject }>,
 ): EventCandidate | null {
   try {
-    if (!options || typeof options !== "object" || Array.isArray(options)) {
+    if (
+      typeof name !== "string" ||
+      !options ||
+      typeof options !== "object" ||
+      Array.isArray(options)
+    ) {
       return null;
     }
     return {
@@ -154,6 +159,13 @@ export function parseReportPageViewOptions(
 }> | null {
   try {
     if (!options || typeof options !== "object" || Array.isArray(options)) {
+      return null;
+    }
+    if (
+      [options.url, options.route, options.referrer].some(
+        (value) => value !== undefined && typeof value !== "string",
+      )
+    ) {
       return null;
     }
     if (

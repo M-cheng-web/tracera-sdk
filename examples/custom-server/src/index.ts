@@ -1,9 +1,11 @@
 import {
   parseArtifactUploadTicketRequest,
   parseBeaconRequest,
-  parseCollectRequest,
+  parseCollectRequestTolerant,
   resolveSdkRoutes,
+  TRACERA_PROTOCOL_LIMITS,
   type JsonObject,
+  type TolerantCollectRequestV2,
 } from "@tracera/protocol";
 
 function success<T>(status: number, result: T) {
@@ -20,17 +22,88 @@ function success<T>(status: number, result: T) {
   };
 }
 
+/** Maps to an HTTP status: 413 for oversized bodies, 415 for unknown encodings. */
+export class CollectBodyError extends Error {
+  constructor(readonly status: 400 | 413 | 415) {
+    super(`COLLECT_BODY_${status}`);
+  }
+}
+
+async function readBounded(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const reader = stream.getReader();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > TRACERA_PROTOCOL_LIMITS.collectBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new CollectBodyError(413);
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
+/**
+ * Browser, Android and Apple SDKs gzip larger batches. The limit applies while
+ * inflating, so a small compressed body cannot expand without bound.
+ */
+export async function readCollectBody(request: Request): Promise<unknown> {
+  if (!request.body) throw new CollectBodyError(400);
+  const encoding = request.headers.get("content-encoding")?.trim().toLowerCase() || "identity";
+  if (encoding !== "gzip" && encoding !== "identity") throw new CollectBodyError(415);
+  try {
+    const body = request.body as ReadableStream<Uint8Array<ArrayBuffer>>;
+    return JSON.parse(
+      await readBounded(encoding === "gzip" ? body.pipeThrough(new DecompressionStream("gzip")) : body),
+    ) as unknown;
+  } catch (error) {
+    throw error instanceof CollectBodyError ? error : new CollectBodyError(400);
+  }
+}
+
+/**
+ * Native SDKs delete an event only when the receipt names it. Create the receipt
+ * after `report.events` are durably stored or recognized as duplicates.
+ */
+export function createDeliveryReceipt(
+  report: TolerantCollectRequestV2,
+  duplicateEventIds: ReadonlySet<string> = new Set(),
+) {
+  if (!report.delivery) return undefined;
+  const eventIds = report.events.map((event) => event.eventId);
+  const settled = new Set([
+    ...eventIds,
+    ...report.skippedUnsupportedEvents.map((event) => event.eventId),
+  ]);
+  const rejected = report.rejectedInvalidEvents
+    .map((event) => event.eventId)
+    // A repeated ID keeps the state of its first occurrence.
+    .filter((eventId): eventId is string => eventId !== null && !settled.has(eventId));
+  return {
+    schemaVersion: 1 as const,
+    batchId: report.delivery.batchId,
+    acceptedEventIds: eventIds.filter((eventId) => !duplicateEventIds.has(eventId)),
+    duplicateEventIds: eventIds.filter((eventId) => duplicateEventIds.has(eventId)),
+    skippedUnsupportedEventIds: report.skippedUnsupportedEvents.map((event) => event.eventId),
+    rejectedInvalidEventIds: [...new Set(rejected)],
+  };
+}
+
 export function acceptCollect(
   input: unknown,
   pluginControls: Readonly<Record<string, JsonObject>> = {},
 ) {
-  const report = parseCollectRequest(input);
+  // One unknown or malformed event must not discard the rest of the batch.
+  const report = parseCollectRequestTolerant(input);
   // Authentication is deliberately outside the public body parser. Tracera
   // uses x-tracera-access-key by default; a custom service may authenticate a
   // Bearer or company header supplied by resolveRequestHeaders instead.
   // A real implementation decides its own acceptance, ingest identity,
   // idempotency and storage policy. None of that state belongs in the SDK.
-  void report;
+  const deliveryReceipt = createDeliveryReceipt(report);
   return success(202, {
     schemaVersion: 2 as const,
     collectionPolicy: {
@@ -46,6 +119,7 @@ export function acceptCollect(
       ignoredHttpUrlPrefixes: [],
     },
     pluginControls,
+    ...(deliveryReceipt === undefined ? {} : { deliveryReceipt }),
   });
 }
 

@@ -309,6 +309,8 @@ func buildManifestWithOptions(input, artifactType, applicationID, applicationVer
 		result.DebugID = opts.DebugID
 	} else if extractedDebugID != "" {
 		result.DebugID = extractedDebugID
+	} else if artifactType == "browser_sourcemap" {
+		return manifest{}, nil, errors.New("no debugId found in any .map file; run `node tools/tracera-sourcemaps.mjs inject --dir <dir>` before packaging")
 	} else if artifactType != "android_mapping" {
 		result.DebugID = result.DebugArtifactID
 	}
@@ -545,16 +547,39 @@ func extractSourcemapDebugID(filePath string) string {
 		return ""
 	}
 	defer file.Close()
-	var partial struct {
-		DebugID string `json:"debugId"`
+	// Build tools append debugId after sourcesContent and mappings, so the whole document is
+	// walked token by token; nested values (sections, extensions) are not this map's identity.
+	decoder := json.NewDecoder(file)
+	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
+		return ""
 	}
-	if err := json.NewDecoder(io.LimitReader(file, 2*1024*1024)).Decode(&partial); err == nil {
-		trimmed := strings.TrimSpace(partial.DebugID)
-		if len(trimmed) > 0 && len(trimmed) <= 120 {
-			return trimmed
+	depth, key, awaitingValue := 0, "", false
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return ""
+		}
+		switch delim, isDelim := token.(json.Delim); {
+		case isDelim && (delim == '{' || delim == '['):
+			depth++
+		case isDelim && depth == 0:
+			return ""
+		case isDelim:
+			depth--
+			awaitingValue = awaitingValue && depth > 0
+		case depth > 0:
+		case !awaitingValue:
+			key, _ = token.(string)
+			awaitingValue = true
+		default:
+			awaitingValue = false
+			value, _ := token.(string)
+			value = strings.TrimSpace(value)
+			if (key == "debugId" || key == "debug_id") && len(value) > 0 && len(value) <= 120 {
+				return value
+			}
 		}
 	}
-	return ""
 }
 
 // writeArchive streams the deterministic ZIP directly to a temporary file on disk

@@ -57,7 +57,7 @@ function networkEvent(): CollectEventV2 {
 
 function context() {
   let provider: ErrorAttachmentProvider | null = null;
-  let collectionState = {
+  let collectionState: ReturnType<PluginContext["getCollectionState"]> = {
     pageAllowed: true,
     errorEnabled: true,
     policyRevision: 0,
@@ -124,6 +124,9 @@ function context() {
         collectionState = { ...collectionState, ...next };
         collectionListener?.(collectionState);
       },
+      switchSessionBeforeNotification: (nextSessionId: string) => {
+        sessionId = nextSessionId;
+      },
       rotateSession: (nextSessionId: string) => {
         sessionId = nextSessionId;
         sessionListener?.(value.getContext());
@@ -160,7 +163,7 @@ describe("record screen plugin", () => {
       maskAllInputs: true,
       maskTextSelector: "[data-tracera-mask]",
       blockSelector: "[data-tracera-block]",
-      checkoutEveryNth: 150,
+      checkoutEveryNth: 1_000,
       checkoutEveryNms: 25_000,
     });
     expect(typeof harness.provider()).toBe("function");
@@ -412,6 +415,71 @@ describe("record screen plugin", () => {
     harness.rotateSession("session-2");
     await vi.waitFor(() => expect(rrwebRecordCount).toBeGreaterThan(initialCalls));
     expect(await harness.invoke(errorEvent())).toBeNull();
+    cleanup?.();
+  });
+
+  it("never attaches the previous user's frames before the session notification arrives", async () => {
+    const harness = context();
+    const cleanup = recordScreenPlugin().setup(harness.value);
+    await vi.waitFor(() => expect(rrwebOptions).not.toBeNull());
+    const emit = rrwebOptions?.emit as (value: unknown, checkout: boolean) => void;
+    emit({ type: 4, timestamp: 1, data: {} }, false);
+    emit({ type: 2, timestamp: 2, data: { node: {} } }, false);
+    harness.switchSessionBeforeNotification("session-2");
+    expect(await harness.invoke(errorEvent())).toBeNull();
+    expect(harness.upload).not.toHaveBeenCalled();
+    cleanup?.();
+  });
+
+  it("adds remote selectors to the default and local markers instead of replacing them", async () => {
+    const harness = context();
+    const cleanup = recordScreenPlugin({ maskTextSelector: ".local" }).setup(harness.value);
+    await vi.waitFor(() => expect(rrwebOptions).not.toBeNull());
+    harness.setCollectionState({
+      recordScreenMaskTextSelector: ".foo",
+      recordScreenBlockSelector: ".bar",
+    });
+    await vi.waitFor(() =>
+      expect(rrwebOptions).toMatchObject({
+        maskTextSelector: "[data-tracera-mask], .local, .foo",
+        blockSelector: "[data-tracera-block], .bar",
+      }),
+    );
+    const restarts = rrwebRecordCount;
+    harness.setCollectionState({ recordScreenMaskTextSelector: "p[" });
+    harness.setCollectionState({ recordScreenMaskTextSelector: "p[" });
+    expect(harness.warn.mock.calls).toEqual([
+      ["RECORD_SCREEN_REMOTE_SELECTOR_INVALID", "maskTextSelector"],
+    ]);
+    expect(rrwebRecordCount).toBe(restarts);
+    cleanup?.();
+  });
+
+  it("strips query and fragment secrets from the recorded page URL", async () => {
+    const harness = context();
+    const cleanup = recordScreenPlugin().setup(harness.value);
+    await vi.waitFor(() => expect(rrwebOptions).not.toBeNull());
+    const emit = rrwebOptions?.emit as (value: unknown, checkout: boolean) => void;
+    emit(
+      {
+        type: 4,
+        timestamp: 1,
+        data: {
+          href: "https://example.test/reset?token=query-secret#access_token=hash-secret",
+          width: 10,
+          height: 20,
+        },
+      },
+      false,
+    );
+    emit({ type: 2, timestamp: 2, data: { node: {} } }, false);
+    await harness.invoke(errorEvent());
+    const [content, contentType] = harness.upload.mock.calls[0] ?? [];
+    const artifact = JSON.stringify(
+      decodeUploadedArtifact(content as Uint8Array, contentType),
+    );
+    expect(artifact).toContain('"href":"https://example.test/reset","width":10,"height":20');
+    expect(artifact).not.toContain("secret");
     cleanup?.();
   });
 

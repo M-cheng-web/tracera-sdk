@@ -2764,8 +2764,45 @@ describe("browser client host semantics", () => {
       sentBodies as Array<{ events: Array<{ type: string; name: string; data: Record<string, unknown> }> }>
     ).flatMap((req) => req.events.filter((e) => e.type === "error" && e.name === "handled"));
     expect(errors).toHaveLength(1);
-    const crumbs = (errors[0]?.data.breadcrumbs as Array<{ message: string }> | undefined) ?? [];
-    expect(crumbs).toHaveLength(0);
+    const crumbs = (errors[0]?.data.breadcrumbs as Array<{ category: string }> | undefined) ?? [];
+    // Only the page the user is on when consent is granted may appear.
+    expect(crumbs.map((crumb) => crumb.category)).toEqual(["navigation"]);
+    expect(JSON.stringify(crumbs)).toContain("/public-after-optin");
     expect(JSON.stringify(errors[0])).not.toContain("/secret-while-opted-out");
+  });
+
+  it("reuses one stable x-request-id across 503 retries for server-side deduplication", async () => {
+    const observedRequestIds: string[] = [];
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      observedRequestIds.push(headers["x-request-id"] ?? "");
+      if (observedRequestIds.length === 1) {
+        return new Response(JSON.stringify({ success: false, code: "SERVICE_UNAVAILABLE" }), {
+          status: 503,
+          headers: { "retry-after": "0", "content-type": "application/json" },
+        });
+      }
+      return new Response("", { status: 202 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const active = create({
+      serverUrl: "https://collector.test/api",
+      accessKey: "public-access-key",
+      integrations: {
+        pageView: false,
+        http: false,
+        errors: false,
+        performance: false,
+        click: false,
+        exposure: false,
+        blankScreen: false,
+      },
+      batch: { flushIntervalMs: 60_000 },
+    });
+    active.track("retry_idempotency_test", { step: 1 });
+    await active.flush();
+    expect(observedRequestIds).toHaveLength(2);
+    expect(observedRequestIds[0]).toMatch(/^req-/);
+    expect(observedRequestIds[1]).toBe(observedRequestIds[0]);
   });
 });

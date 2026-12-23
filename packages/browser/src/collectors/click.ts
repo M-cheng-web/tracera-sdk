@@ -11,13 +11,19 @@ import type {
 
 const MAX_REGISTERED_TARGETS = 1_000;
 
+/** `form.id` is a child element when the form has a field named "id". */
+function elementId(element: Element): string {
+  return element.getAttribute("id") ?? "";
+}
+
 function targetPath(element: Element): string {
   const segments: string[] = [];
   let current: Element | null = element;
   while (current && current !== document.documentElement && segments.length < 8) {
     const tag = current.tagName.toLowerCase();
-    if (current.id) {
-      segments.unshift(`${tag}#${current.id.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 220)}`);
+    const id = elementId(current);
+    if (id) {
+      segments.unshift(`${tag}#${id.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 220)}`);
       break;
     }
     const parent: Element | null = current.parentElement;
@@ -124,6 +130,14 @@ export class ClickCollector {
   }
 
   readonly #listener = (event: MouseEvent) => {
+    try {
+      this.#capture(event);
+    } catch {
+      // Click observation never surfaces as a host error.
+    }
+  };
+
+  #capture(event: MouseEvent): void {
     if (!this.#active) return;
     const path = event
       .composedPath()
@@ -157,12 +171,14 @@ export class ClickCollector {
         trackingName: name.slice(0, 255),
         trackingIdSource: explicit ? "explicit" : "registered",
         targetTag: clickTarget.tagName.slice(0, 40),
-        ...(clickTarget.id ? { targetId: clickTarget.id.slice(0, 220) } : {}),
+        ...(elementId(clickTarget)
+          ? { targetId: elementId(clickTarget).slice(0, 220) }
+          : {}),
         targetPath: targetPath(clickTarget),
       },
       ...(registration?.attributes
         ? { attributes: registration.attributes }
         : {}),
     });
-  };
+  }
 }

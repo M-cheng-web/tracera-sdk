@@ -1089,46 +1089,105 @@ func (dm *dockerManager) getLogsWithOptions(ctx context.Context, opts ContainerL
 	}
 	keywordLower := strings.ToLower(keyword)
 
+	best := containerLogScan{}
+	hasBest := false
+	complete := false
+	totalScanned := 0
+	for _, tail := range logTailSteps(maxLines, keywordLower != "") {
+		scan, err := dm.scanContainerLogs(ctx, opts, keywordLower, tail, maxLines, maxBytes)
+		if err != nil {
+			if hasBest && !errors.Is(err, errDetailMissing) {
+				break // the newest lines are already there
+			}
+			return ContainerLogsResult{}, err
+		}
+		totalScanned += scan.scannedBytes
+		if scan.budgetExhausted && hasBest && best.rawLines > 0 {
+			break // starts further back and never reached the newest lines
+		}
+		// Older lines would have shown up in a longer tail.
+		sameLines := hasBest && best.rawLines > 0 && scan.rawLines == best.rawLines
+		best, hasBest = scan, true
+		if scan.budgetExhausted {
+			break
+		}
+		if scan.full {
+			complete = true
+			break
+		}
+		// "until" is applied after "tail", so a short answer alone does not prove the start was reached.
+		if tail == 0 || sameLines || (opts.UntilUnixSec == 0 && scan.rawLines < tail) {
+			complete = true
+			break
+		}
+	}
+	if !complete {
+		slog.Debug("Container log search incomplete", "container", opts.ContainerID, "scannedBytes", totalScanned)
+	}
+
+	return ContainerLogsResult{
+		Text:         best.text,
+		Truncated:    best.truncated || !complete,
+		ScannedBytes: uint32(totalScanned),
+	}, nil
+}
+
+// logTailSteps lists how many trailing lines to read, newest first and then further back.
+// Zero means the whole log.
+func logTailSteps(maxLines int, filtered bool) []int {
+	if filtered {
+		return []int{hardLogMaxLines, 4_000, 64_000, 0}
+	}
+	return []int{maxLines, 4_000, 64_000, 0}
+}
+
+type containerLogScan struct {
+	text            string
+	rawLines        int
+	scannedBytes    int
+	truncated       bool // a line or the result was cut
+	full            bool // as many lines as requested
+	budgetExhausted bool // stopped before the newest line
+}
+
+// scanContainerLogs reads one tail of the log and keeps its newest matching lines.
+func (dm *dockerManager) scanContainerLogs(ctx context.Context, opts ContainerLogQueryOptions, keywordLower string, tail, maxLines, maxBytes int) (containerLogScan, error) {
 	query := url.Values{
 		"stdout":     []string{"1"},
 		"stderr":     []string{"1"},
 		"timestamps": []string{"1"},
 	}
-	hasWindowOrFilter := opts.SinceUnixSec > 0 || opts.UntilUnixSec > 0 || keywordLower != ""
 	if opts.SinceUnixSec > 0 {
 		query.Set("since", strconv.FormatInt(opts.SinceUnixSec, 10))
 	}
 	if opts.UntilUnixSec > 0 {
 		query.Set("until", strconv.FormatInt(opts.UntilUnixSec, 10))
 	}
-	if !hasWindowOrFilter {
-		query.Set("tail", strconv.Itoa(maxLines))
-	} else if opts.SinceUnixSec == 0 && keywordLower == "" {
-		// e.g. crash tail capture (until=FinishedAt without since/keyword)
-		query.Set("tail", strconv.Itoa(maxLines))
+	if tail > 0 {
+		query.Set("tail", strconv.Itoa(tail))
 	}
 
 	endpoint, err := dm.buildDockerContainerEndpoint(opts.ContainerID, "logs", query)
 	if err != nil {
-		return ContainerLogsResult{}, err
+		return containerLogScan{}, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return ContainerLogsResult{}, err
+		return containerLogScan{}, err
 	}
 
 	resp, err := dm.getLogClient().Do(req)
 	if err != nil {
-		return ContainerLogsResult{}, err
+		return containerLogScan{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusNotFound {
-			return ContainerLogsResult{}, errDetailMissing
+			return containerLogScan{}, errDetailMissing
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return ContainerLogsResult{}, fmt.Errorf("logs request failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return containerLogScan{}, fmt.Errorf("logs request failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 
 	contentType := resp.Header.Get("Content-Type")
@@ -1143,25 +1202,32 @@ func (dm *dockerManager) getLogsWithOptions(ctx context.Context, opts ContainerL
 	}
 
 	ring := newTailLineRingBuffer(maxLines, maxBytes)
+	redactor := logRedactor{}
 	anyLineTruncated := false
+	rawLines, matched := 0, 0
 	scannedBytes, scanTruncated, err := streamDockerLogLines(logReader, multiplexed, maxTotalLogSize, func(rawLine string, exceededCap bool) {
-		sanitized, lineTruncated := sanitizeLogLine(rawLine)
+		rawLines++
+		sanitized, lineTruncated := redactor.sanitizeLine(rawLine)
 		if exceededCap || lineTruncated {
 			anyLineTruncated = true
 		}
 		if keywordLower != "" && !strings.Contains(strings.ToLower(sanitized), keywordLower) {
 			return
 		}
+		matched++
 		ring.Push(sanitized)
 	})
 	if err != nil {
-		return ContainerLogsResult{}, err
+		return containerLogScan{}, err
 	}
 
-	return ContainerLogsResult{
-		Text:         ring.Text(),
-		Truncated:    ring.truncated || anyLineTruncated || scanTruncated,
-		ScannedBytes: uint32(scannedBytes),
+	return containerLogScan{
+		text:            ring.Text(),
+		rawLines:        rawLines,
+		scannedBytes:    scannedBytes,
+		truncated:       ring.truncated || anyLineTruncated,
+		full:            matched >= maxLines || ring.truncated,
+		budgetExhausted: scanTruncated,
 	}, nil
 }
 

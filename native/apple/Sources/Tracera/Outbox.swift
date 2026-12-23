@@ -29,6 +29,7 @@ public final class TraceraOutbox: @unchecked Sendable {
     private let encoder: JSONEncoder
     private let decoder = JSONDecoder()
     private var db: OpaquePointer?
+    private var lastSQLiteCode: Int32 = SQLITE_OK
     private var diagnosticCounts: [String: Int] = [:]
 
     public init(directory: URL) throws {
@@ -42,7 +43,15 @@ public final class TraceraOutbox: @unchecked Sendable {
         try Self.protectAndExcludeFromBackup(directory, isDirectory: true)
 
         try queue.sync {
-            try openDatabaseLocked()
+            do {
+                try openDatabaseLocked()
+            } catch {
+                closeDatabaseLocked()
+                // A damaged database never heals; set it aside once so that later launches still report.
+                guard [SQLITE_CORRUPT, SQLITE_NOTADB].contains(lastSQLiteCode & 0xff) else { throw error }
+                quarantineDatabaseLocked()
+                try openDatabaseLocked()
+            }
         }
     }
 
@@ -54,11 +63,17 @@ public final class TraceraOutbox: @unchecked Sendable {
     }
 
     public func close() {
-        queue.sync {
-            if let handle = db {
-                sqlite3_close_v2(handle)
-                db = nil
-            }
+        queue.sync { closeDatabaseLocked() }
+    }
+
+    /// Deletes every queued event, including a quarantined database.
+    public func clear() throws {
+        try queue.sync {
+            for file in Self.databaseFiles(quarantineURL) { try? FileManager.default.removeItem(at: file) }
+            guard db != nil else { return }
+            try withTransactionLocked { try executeLocked("DELETE FROM outbox_items;") }
+            // Deleted rows stay readable in the write-ahead log until it is truncated.
+            try executeLocked("PRAGMA wal_checkpoint(TRUNCATE);")
         }
     }
 
@@ -127,23 +142,29 @@ public final class TraceraOutbox: @unchecked Sendable {
     /// maintenance, 403 SUSPENDED) with exponential backoff WITHOUT incrementing
     /// the terminal deletion attempt counter. Items are retained until acknowledged
     /// or until their retention window (`expiresAt`) naturally elapses.
-    public func deferRetry(eventIds: Set<String>, now: Int64 = TraceraClock.now, jitter: Double? = nil) throws {
+    /// Events that failed together become due together, and never before `retryAfterMs`.
+    public func deferRetry(eventIds: Set<String>, now: Int64 = TraceraClock.now, jitter: Double? = nil, retryAfterMs: Int64 = 0) throws {
         guard !eventIds.isEmpty else { return }
+        let boundedJitter = max(-0.2, min(0.2, jitter ?? Double.random(in: -0.2 ... 0.2)))
         try queue.sync {
             try withTransactionLocked {
+                var rows: [(eventId: String, item: TraceraOutboxItem, backoffStep: Int)] = []
                 for eventId in eventIds {
                     guard let row = try fetchSingleRowLocked(eventId: eventId) else { continue }
+                    rows.append((eventId, row.item, row.backoffStep))
+                }
+                let nextStep = min((rows.map(\.backoffStep).max() ?? 0) + 1, 10)
+                for row in rows {
+                    let eventId = row.eventId
                     if row.item.expiresAt <= now {
                         recordDiagnostic("OUTBOX_TERMINAL_EXPIRED")
                         try deleteRowLocked(eventId: eventId)
                         continue
                     }
-                    let nextStep = min(row.backoffStep + 1, 10)
                     let exponent = min(max(0, nextStep - 1), 9)
                     let base = min(Int64(6 * 60 * 60 * 1_000), Int64(60_000) << exponent)
-                    let boundedJitter = max(-0.2, min(0.2, jitter ?? Double.random(in: -0.2 ... 0.2)))
                     var updated = row.item
-                    updated.nextAttemptAt = now + max(1_000, Int64(Double(base) * (1 + boundedJitter)))
+                    updated.nextAttemptAt = now + max(retryAfterMs, max(1_000, Int64(Double(base) * (1 + boundedJitter))))
                     let payload = try encoder.encode(updated)
                     try upsertRowLocked(item: updated, payload: payload, checksum: Self.sha256(payload), backoffStep: nextStep)
                 }
@@ -156,6 +177,7 @@ public final class TraceraOutbox: @unchecked Sendable {
     /// once `maxAttempts` or `expiresAt` is reached.
     public func markFailed(eventIds: Set<String>, now: Int64 = TraceraClock.now, jitter: Double? = nil) throws {
         guard !eventIds.isEmpty else { return }
+        let boundedJitter = max(-0.2, min(0.2, jitter ?? Double.random(in: -0.2 ... 0.2)))
         try queue.sync {
             try withTransactionLocked {
                 for eventId in eventIds {
@@ -169,7 +191,6 @@ public final class TraceraOutbox: @unchecked Sendable {
                     }
                     let exponent = min(updated.attempts - 1, 9)
                     let base = min(Int64(6 * 60 * 60 * 1_000), Int64(60_000) << exponent)
-                    let boundedJitter = max(-0.2, min(0.2, jitter ?? Double.random(in: -0.2 ... 0.2)))
                     updated.nextAttemptAt = now + max(1_000, Int64(Double(base) * (1 + boundedJitter)))
                     let payload = try encoder.encode(updated)
                     try upsertRowLocked(item: updated, payload: payload, checksum: Self.sha256(payload), backoffStep: row.backoffStep)
@@ -200,10 +221,34 @@ public final class TraceraOutbox: @unchecked Sendable {
 
     // MARK: - SQLite Internals
 
+    private var quarantineURL: URL { directory.appendingPathComponent("quarantine.sqlite3", isDirectory: false) }
+
+    private static func databaseFiles(_ database: URL) -> [URL] {
+        ["", "-wal", "-shm"].map { URL(fileURLWithPath: database.path + $0) }
+    }
+
+    private func closeDatabaseLocked() {
+        if let handle = db {
+            sqlite3_close_v2(handle)
+            db = nil
+        }
+    }
+
+    private func quarantineDatabaseLocked() {
+        let manager = FileManager.default
+        for (source, target) in zip(Self.databaseFiles(databaseURL), Self.databaseFiles(quarantineURL)) {
+            try? manager.removeItem(at: target)
+            guard manager.fileExists(atPath: source.path) else { continue }
+            if (try? manager.moveItem(at: source, to: target)) == nil { try? manager.removeItem(at: source) }
+        }
+        recordDiagnostic("OUTBOX_QUARANTINED")
+    }
+
     private func openDatabaseLocked() throws {
         var handle: OpaquePointer?
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let rc = sqlite3_open_v2(databaseURL.path, &handle, flags, nil)
+        lastSQLiteCode = rc
         guard rc == SQLITE_OK, let opened = handle else {
             if let handle { sqlite3_close_v2(handle) }
             throw TraceraProtocolError.invalid("outbox.sqlite.open")
@@ -235,8 +280,7 @@ public final class TraceraOutbox: @unchecked Sendable {
     }
 
     private func protectDatabaseFilesLocked() throws {
-        for suffix in ["", "-wal", "-shm"] {
-            let fileURL = URL(fileURLWithPath: databaseURL.path + suffix)
+        for fileURL in Self.databaseFiles(databaseURL) {
             if FileManager.default.fileExists(atPath: fileURL.path) {
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
                 try? Self.protectAndExcludeFromBackup(fileURL, isDirectory: false)
@@ -256,6 +300,7 @@ public final class TraceraOutbox: @unchecked Sendable {
         var errMsg: UnsafeMutablePointer<CChar>?
         let rc = sqlite3_exec(handle, sql, nil, nil, &errMsg)
         if let errMsg { sqlite3_free(errMsg) }
+        lastSQLiteCode = rc
         guard rc == SQLITE_OK else {
             throw TraceraProtocolError.invalid("outbox.sqlite.exec")
         }
@@ -511,4 +556,10 @@ public final class TraceraOutbox: @unchecked Sendable {
 
 public enum TraceraClock {
     public static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
+
+    /// Unaffected by clock changes; stops while the device sleeps.
+    static var uptime: Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
+
+    /// Unaffected by clock changes; keeps running while the device sleeps.
+    static var elapsed: Int64 { Int64(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000) }
 }

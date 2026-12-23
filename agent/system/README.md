@@ -60,7 +60,7 @@ sudo ./verify.sh
 
 arm64 主机使用对应归档。安装器校验清单、平台、架构与版本，创建无登录用户。内部配置保存在 `/etc/tracera-agent/profile.json`（`0600`），fingerprint 保存在 `/var/lib/tracera-agent/fingerprint`。
 
-升级无需重填 `serverUrl` 或 `accessKey`：下载新版本归档后直接运行 `sudo ./install.sh ../tracera-agent-<ver>-linux-amd64.tar.gz`，安装器会自动复用既有 `/etc/tracera-agent/profile.json` 与身份、原子替换制品并重启；启动失败时自动恢复已有安装。不提供自动升级或远程升级。
+升级无需重填 `serverUrl` 或 `accessKey`：下载新版本归档后直接运行 `sudo ./install.sh ../tracera-agent-<ver>-linux-amd64.tar.gz`，安装器会自动复用既有 `/etc/tracera-agent/profile.json` 与身份、原子替换制品并重启；安装器启动服务后会等待数秒确认仍在运行，启动失败时自动恢复已有安装。复用既有配置时不接受 `--ca-cert`、`--proxy-url` 与 `--allow-insecure-http`；要更改它们，请连同 `--server-url` 与密钥重新提供。不提供自动升级或远程升级。
 
 ```bash
 sudo ./uninstall.sh          # 保留本地身份
@@ -86,16 +86,16 @@ printf '%s\n' 'hk_...' | ./install.sh ../tracera-agent-1.0.0-darwin-arm64.tar.gz
 
 ## Windows amd64
 
-在管理员 PowerShell 中解压交付 ZIP 与 `.tar.gz` 后运行（密钥经 `-AccessKeyStdin` 或受限 ACL 文件 `-AccessKeyFile` 传入，可选 `-AllowInsecureHttp`、`-CaCert`、`-ProxyUrl`）：
+在管理员 PowerShell 中解压交付 ZIP 与 `.tar.gz` 后运行（密钥保存为仅管理员可读的文件，经 `-AccessKeyFile` 传入，安装后删除该文件；可选 `-AllowInsecureHttp`、`-CaCert`、`-ProxyUrl`）。`-AccessKeyStdin` 读取的是进程标准输入，只适用于 `powershell.exe -File .\install.ps1 … -AccessKeyStdin` 这类重定向调用，不能在当前会话中用管道传入：
 
 ```powershell
 tar.exe -xzf .\tracera-agent-1.0.0-windows-amd64.tar.gz
 Set-Location .\tracera-agent-1.0.0-windows-amd64
-"hk_..." | .\install.ps1 -ServerUrl "https://tracera.example.com" -AccessKeyStdin
+.\install.ps1 -ServerUrl "https://tracera.example.com" -AccessKeyFile "C:\secure\tracera-agent.key"
 .\verify.ps1
 ```
 
-默认安装根为 `$env:ProgramData\Tracera\Agent`，通过计划任务常驻，配置和 fingerprint 的 ACL 只允许 `SYSTEM` 与本机管理员。升级时进入新发布目录直接执行 `.\install.ps1`（自动复用既有 `config\profile.json` 免重输密钥）；普通卸载保留身份，`-Purge` 永久删除本地身份。
+默认安装根为 `$env:ProgramData\Tracera\Agent`，通过计划任务常驻，配置和 fingerprint 的 ACL 只允许 `SYSTEM` 与本机管理员，其余安装文件对普通用户只读。安装目录若已存在且所有者不是 `SYSTEM` 或管理员组，安装会拒绝继续。升级时进入新发布目录直接执行 `.\install.ps1`（自动复用既有 `config\profile.json` 免重输密钥）；普通卸载保留身份，`-Purge` 永久删除本地身份。
 
 基础 CPU、内存、磁盘和网络不依赖额外工具；容器自动尝试 Docker Desktop 标准命名管道，SMART 使用客户明确安装的 smartmontools。安装器不会联网安装第三方工具。
 
@@ -119,11 +119,12 @@ tracera-agent health
 
 内部 profile 由安装器生成并以私有权限保存，不是用户配置面。`health` 仅表示最近收到过通过 Hub 身份校验的流量；它不等价于服务端 readiness 或历史已经写入 ClickHouse。
 
-生产连接默认要求 HTTPS/WSS（支持 `--ca-cert` 私有 CA）；仅回环地址或在私网显式传入 `--allow-insecure-http` / `-AllowInsecureHttp`（持久化写入 `0600` `profile.json`）时允许 HTTP/WS。每次连接都使用一次性随机挑战验证 Hub 固定公钥，失败重连采用带抖动的有界指数退避，明确的 Access Key 拒绝会停止重试。Agent 对协议帧、CBOR 结构、并发详情命令和日志结果设置硬上限，避免服务端异常请求占满主机资源。
+生产连接默认要求 HTTPS/WSS（支持 `--ca-cert` 私有 CA）；仅回环地址或在私网显式传入 `--allow-insecure-http` / `-AllowInsecureHttp`（持久化写入 `0600` `profile.json`）时允许 HTTP/WS。每次连接都使用一次性随机挑战验证 Hub 固定公钥，失败重连采用带抖动的有界指数退避，明确的 Access Key 拒绝会停止重试。单次请求的参数不合法只返回该请求的失败，不会断开连接。Agent 对协议帧、CBOR 结构、并发详情命令和日志结果设置硬上限，避免服务端异常请求占满主机资源。
 
 - Access Key 被拒绝：确认主机仍存在；如已删除或 Key 泄露，请在 Admin 新建主机并重新安装。
 - fingerprint mismatch：不要删除 fingerprint 绕过绑定；确认没有把同一个 Access Key 用到另一台机器。
 - 容器、SMART、systemd 或 GPU 为空：在目标宿主机检查运行时、工具、硬件和权限。
+- 容器日志在离开主机前脱敏常见凭据（请求头、Cookie、连接串密码、令牌、私钥等），这是兜底措施，业务仍不应把凭据写入日志。检索从最新日志开始向前扩大范围；结果标记为截断时，表示有内容被裁剪或未扫描完整个日志。
 - 连接异常：检查 systemd journal、macOS 安装目录日志或 Windows Agent 日志。
 
 验收需同时验证 Agent 连接、稳定 fingerprint、当前投影、ClickHouse 历史、断线重连、旧 generation fencing、告警以及 Admin 页面。交叉编译或 mock 不能替代真实主机验收。

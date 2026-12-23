@@ -107,12 +107,12 @@ public struct TraceraBuildIdentity: Codable, Sendable, Equatable {
 }
 
 public struct TraceraCollectionPolicyState: Codable, Sendable, Equatable {
-    public let appliedRevision: Int
+    public let appliedRevision: Int64
     public let detailSessionSelected: Bool
     public let detailSessionSampleRate: Double
     public let localLocks: Int
 
-    public init(appliedRevision: Int, detailSessionSelected: Bool, detailSessionSampleRate: Double, localLocks: Int) {
+    public init(appliedRevision: Int64, detailSessionSelected: Bool, detailSessionSampleRate: Double, localLocks: Int) {
         self.appliedRevision = appliedRevision
         self.detailSessionSelected = detailSessionSelected
         self.detailSessionSampleRate = detailSessionSampleRate
@@ -121,7 +121,7 @@ public struct TraceraCollectionPolicyState: Codable, Sendable, Equatable {
 }
 
 public struct TraceraRemoteCollectionPolicy: Sendable, Equatable {
-    public let revision: Int
+    public let revision: Int64
     public let expiresAt: Int64
     public let basePerformanceEnabled: Bool
     public let networkEnabled: Bool
@@ -132,7 +132,7 @@ public struct TraceraRemoteCollectionPolicy: Sendable, Equatable {
     public let ignoredHTTPURLPrefixes: [String]
     public let ignoredErrorPatterns: [String]
 
-    public init(revision: Int, expiresAt: Int64, basePerformanceEnabled: Bool, networkEnabled: Bool, errorEnabled: Bool, behaviorCustomEnabled: Bool, detailSessionSampleRate: Double, ignoredPageURLPrefixes: [String], ignoredHTTPURLPrefixes: [String], ignoredErrorPatterns: [String] = []) {
+    public init(revision: Int64, expiresAt: Int64, basePerformanceEnabled: Bool, networkEnabled: Bool, errorEnabled: Bool, behaviorCustomEnabled: Bool, detailSessionSampleRate: Double, ignoredPageURLPrefixes: [String], ignoredHTTPURLPrefixes: [String], ignoredErrorPatterns: [String] = []) {
         self.revision = revision
         self.expiresAt = expiresAt
         self.basePerformanceEnabled = basePerformanceEnabled
@@ -316,12 +316,38 @@ public struct TraceraDeliveryReceipt: Codable, Sendable, Equatable {
 
 public struct TraceraDurableCollectSuccess: Sendable, Equatable {
     public let receipt: TraceraDeliveryReceipt
-    public let collectionPolicy: TraceraRemoteCollectionPolicy
+    /// `nil` when the response carried no valid policy; keep the previous one.
+    public let collectionPolicy: TraceraRemoteCollectionPolicy?
+    public let diagnostics: [String]
 
-    public init(receipt: TraceraDeliveryReceipt, collectionPolicy: TraceraRemoteCollectionPolicy) {
+    public init(receipt: TraceraDeliveryReceipt, collectionPolicy: TraceraRemoteCollectionPolicy?, diagnostics: [String] = []) {
         self.receipt = receipt
         self.collectionPolicy = collectionPolicy
+        self.diagnostics = diagnostics
     }
+}
+
+extension String {
+    private static let traceraTrimmedCharacters = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}"))
+
+    /// The protocol counts code points; `count` would take CRLF or a combined emoji for one.
+    var traceraLength: Int { unicodeScalars.count }
+
+    var traceraTrimmed: String {
+        let scalars = unicodeScalars
+        guard let start = scalars.firstIndex(where: { !Self.traceraTrimmedCharacters.contains($0) }),
+              let end = scalars.lastIndex(where: { !Self.traceraTrimmedCharacters.contains($0) }) else {
+            return ""
+        }
+        return String(scalars[start ... end])
+    }
+
+    var isTraceraTrimmed: Bool {
+        guard let first = unicodeScalars.first, let last = unicodeScalars.last else { return true }
+        return !Self.traceraTrimmedCharacters.contains(first) && !Self.traceraTrimmedCharacters.contains(last)
+    }
+
+    func traceraPrefix(_ maximum: Int) -> String { String(unicodeScalars.prefix(maximum)) }
 }
 
 public enum TraceraProtocolError: Error, Equatable {
@@ -329,6 +355,46 @@ public enum TraceraProtocolError: Error, Equatable {
 }
 
 public enum TraceraProtocolValidator {
+    private enum DecodedJSONValue: Decodable {
+        case null
+        case bool(Bool)
+        case int(Int64)
+        case double(Double)
+        case string(String)
+        case array([DecodedJSONValue])
+        case object([String: DecodedJSONValue])
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if container.decodeNil() { self = .null }
+            else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+            else if let value = try? container.decode(Int64.self) { self = .int(value) }
+            else if let value = try? container.decode(Double.self) { self = .double(value) }
+            else if let value = try? container.decode(String.self) { self = .string(value) }
+            else if let value = try? container.decode([String: DecodedJSONValue].self) { self = .object(value) }
+            else { self = .array(try container.decode([DecodedJSONValue].self)) }
+        }
+
+        var foundationValue: Any {
+            switch self {
+            case .null: return NSNull()
+            case let .bool(value): return value
+            case let .int(value): return NSNumber(value: value)
+            case let .double(value): return NSNumber(value: value)
+            case let .string(value): return value
+            case let .array(values): return values.map(\.foundationValue)
+            case let .object(values): return values.mapValues(\.foundationValue)
+            }
+        }
+    }
+
+    private static func decodeJSONObject(data: Data) throws -> [String: Any]? {
+        // Foundation's JSONSerialization silently drops U+FEFF (BOM) inside JSON strings;
+        // Swift's native JSONDecoder preserves every Unicode scalar faithfully.
+        let decoded = try JSONDecoder().decode(DecodedJSONValue.self, from: data)
+        return decoded.foundationValue as? [String: Any]
+    }
+
     private static let eventNames: [String: Set<String>] = [
         "lifecycle": ["app_start", "app_foreground", "app_background"],
         "view": ["page_view", "page_end", "screen_view", "screen_end"],
@@ -340,7 +406,7 @@ public enum TraceraProtocolValidator {
 
     public static func validateCollect(data: Data) throws {
         guard data.count <= 240 * 1_024,
-              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let root = try decodeJSONObject(data: data) else {
             throw TraceraProtocolError.invalid("body")
         }
         try exact(root, allowed: ["schemaVersion", "meta", "events", "pluginSignals", "extensions", "delivery"], field: "body")
@@ -403,7 +469,7 @@ public enum TraceraProtocolValidator {
     }
 
     public static func validateReceipt(data: Data, expectedBatchId: String, requestedEventIds: [String]) throws -> TraceraDeliveryReceipt {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = try decodeJSONObject(data: data) else {
             throw TraceraProtocolError.invalid("receipt")
         }
         // Tolerant Reader: ignore unknown additive fields in server deliveryReceipt.
@@ -450,36 +516,60 @@ public enum TraceraProtocolValidator {
 
     public static func validateDurableCollectSuccessEnvelope(data: Data, expectedBatchId: String, requestedEventIds: [String], responseRequestId: String? = nil) throws -> TraceraDurableCollectSuccess {
         guard data.count <= 64 * 1_024,
-              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw TraceraProtocolError.invalid("response") }
+              let root = try decodeJSONObject(data: data) else { throw TraceraProtocolError.invalid("response") }
         // Tolerant Reader: accept additive optional fields on response, result, and collectionPolicy.
-        guard root["success"] as? Bool == true, root["message"] as? String == "", root["code"] as? String == "SUCCESS", safeInteger(root["timestamp"], minimum: 1), validText(root["requestId"], max: 160), responseRequestId == nil || root["requestId"] as? String == responseRequestId, let result = root["result"] as? [String: Any] else { throw TraceraProtocolError.invalid("response") }
-        guard result["schemaVersion"] as? Int == 2, let policy = result["collectionPolicy"] as? [String: Any], let plugins = result["pluginControls"] as? [String: Any], let receipt = result["deliveryReceipt"] as? [String: Any] else { throw TraceraProtocolError.invalid("response.result") }
-        guard policy["schemaVersion"] as? Int == 2, safeInteger(policy["revision"], minimum: 1), safeInteger(policy["expiresAt"], minimum: 1), policy["basePerformanceEnabled"] is Bool, policy["networkEnabled"] is Bool, policy["errorEnabled"] is Bool, policy["behaviorCustomEnabled"] is Bool, finite(policy["detailSessionSampleRate"], minimum: 0, maximum: 1) else { throw TraceraProtocolError.invalid("response.result.collectionPolicy") }
-        guard let pagePrefixValues = policy["ignoredPageUrlPrefixes"] as? [String],
-              pagePrefixValues.count <= 64,
-              pagePrefixValues.allSatisfy({ validHTTPURL($0) || validText($0, max: 2_000) }) else {
-            throw TraceraProtocolError.invalid("response.result.collectionPolicy.ignoredPageUrlPrefixes")
+        // Delivery, policy and plugin control are independent facts: only the receipt decides what
+        // leaves the queue, so an unusable policy or control is reported and never voids it.
+        guard root["success"] as? Bool == true, root["message"] as? String == "", root["code"] as? String == "SUCCESS", safeInteger(root["timestamp"], minimum: 1), validText(root["requestId"], max: 160), let result = root["result"] as? [String: Any] else { throw TraceraProtocolError.invalid("response") }
+        guard result["schemaVersion"] as? Int == 2, let receipt = result["deliveryReceipt"] as? [String: Any] else { throw TraceraProtocolError.invalid("response.result") }
+        let validatedReceipt = try validateReceipt(data: JSONSerialization.data(withJSONObject: receipt), expectedBatchId: expectedBatchId, requestedEventIds: requestedEventIds)
+        if let responseRequestId, root["requestId"] as? String != responseRequestId {
+            return TraceraDurableCollectSuccess(receipt: validatedReceipt, collectionPolicy: nil, diagnostics: ["RESPONSE_REQUEST_ID_MISMATCH"])
         }
-        guard let httpPrefixValues = policy["ignoredHttpUrlPrefixes"] as? [String],
-              httpPrefixValues.count <= 64,
-              httpPrefixValues.allSatisfy({ validHTTPURL($0) }) else {
-            throw TraceraProtocolError.invalid("response.result.collectionPolicy.ignoredHttpUrlPrefixes")
-        }
-        guard plugins.count <= 8, (try? encodedBytes(plugins)) ?? Int.max <= 32 * 1_024 else { throw TraceraProtocolError.invalid("response.result.pluginControls") }
+        var diagnostics: [String] = []
+        let policy = try? parseRemotePolicy(result)
+        if policy == nil { diagnostics.append("COLLECTION_POLICY_REJECTED") }
+        if (try? validatePluginControls(result)) == nil { diagnostics.append("PLUGIN_CONTROLS_REJECTED") }
+        return TraceraDurableCollectSuccess(receipt: validatedReceipt, collectionPolicy: policy, diagnostics: diagnostics)
+    }
+
+    private static func validatePluginControls(_ result: [String: Any]) throws {
+        guard let plugins = result["pluginControls"] as? [String: Any],
+              plugins.count <= 8,
+              try encodedBytes(plugins) <= 32 * 1_024 else { throw TraceraProtocolError.invalid("response.result.pluginControls") }
         for (name, payload) in plugins {
             guard validText(name, max: 80, pattern: "^[a-z][a-z0-9-]*$"), let object = payload as? [String: Any] else { throw TraceraProtocolError.invalid("response.result.pluginControls") }
             try validateJSON(object, field: "response.result.pluginControls.\(name)")
         }
-        let validatedReceipt = try validateReceipt(data: JSONSerialization.data(withJSONObject: receipt), expectedBatchId: expectedBatchId, requestedEventIds: requestedEventIds)
+    }
+
+    /// Whether a breadcrumb may carry this `data`; one that may not would reject its whole error.
+    static func acceptsBreadcrumbData(_ data: [String: TraceraJSONValue]) -> Bool {
+        guard let encoded = try? JSONEncoder().encode(data),
+              let object = try? decodeJSONObject(data: encoded),
+              (try? validateJSON(object, field: "event.data.breadcrumbs.data")) != nil,
+              let size = try? encodedBytes(object) else { return false }
+        return size <= 1_024
+    }
+
+    private static func parseRemotePolicy(_ result: [String: Any]) throws -> TraceraRemoteCollectionPolicy {
+        guard let policy = result["collectionPolicy"] as? [String: Any] else { throw TraceraProtocolError.invalid("response.result.collectionPolicy") }
+        guard policy["schemaVersion"] as? Int == 2, safeInteger(policy["revision"], minimum: 1), safeInteger(policy["expiresAt"], minimum: 1), policy["basePerformanceEnabled"] is Bool, policy["networkEnabled"] is Bool, policy["errorEnabled"] is Bool, policy["behaviorCustomEnabled"] is Bool, finite(policy["detailSessionSampleRate"], minimum: 0, maximum: 1) else { throw TraceraProtocolError.invalid("response.result.collectionPolicy") }
+        guard let pagePrefixValues = policy["ignoredPageUrlPrefixes"] as? [Any],
+              pagePrefixValues.count <= 64 else {
+            throw TraceraProtocolError.invalid("response.result.collectionPolicy.ignoredPageUrlPrefixes")
+        }
+        guard let httpPrefixValues = policy["ignoredHttpUrlPrefixes"] as? [Any],
+              httpPrefixValues.count <= 64 else {
+            throw TraceraProtocolError.invalid("response.result.collectionPolicy.ignoredHttpUrlPrefixes")
+        }
         guard let revision = policy["revision"] as? NSNumber,
               let expiresAt = policy["expiresAt"] as? NSNumber,
               let basePerformanceEnabled = policy["basePerformanceEnabled"] as? Bool,
               let networkEnabled = policy["networkEnabled"] as? Bool,
               let errorEnabled = policy["errorEnabled"] as? Bool,
               let behaviorCustomEnabled = policy["behaviorCustomEnabled"] as? Bool,
-              let detailSessionSampleRate = policy["detailSessionSampleRate"] as? NSNumber,
-              let ignoredPageURLPrefixes = policy["ignoredPageUrlPrefixes"] as? [String],
-              let ignoredHTTPURLPrefixes = policy["ignoredHttpUrlPrefixes"] as? [String] else {
+              let detailSessionSampleRate = policy["detailSessionSampleRate"] as? NSNumber else {
             throw TraceraProtocolError.invalid("response.result.collectionPolicy")
         }
         let ignoredErrorPatterns: [String]
@@ -491,20 +581,18 @@ public enum TraceraProtocolValidator {
         } else {
             ignoredErrorPatterns = []
         }
-        return TraceraDurableCollectSuccess(
-            receipt: validatedReceipt,
-            collectionPolicy: TraceraRemoteCollectionPolicy(
-                revision: revision.intValue,
-                expiresAt: expiresAt.int64Value,
-                basePerformanceEnabled: basePerformanceEnabled,
-                networkEnabled: networkEnabled,
-                errorEnabled: errorEnabled,
-                behaviorCustomEnabled: behaviorCustomEnabled,
-                detailSessionSampleRate: detailSessionSampleRate.doubleValue,
-                ignoredPageURLPrefixes: ignoredPageURLPrefixes,
-                ignoredHTTPURLPrefixes: ignoredHTTPURLPrefixes,
-                ignoredErrorPatterns: ignoredErrorPatterns
-            )
+        return TraceraRemoteCollectionPolicy(
+            revision: revision.int64Value,
+            expiresAt: expiresAt.int64Value,
+            basePerformanceEnabled: basePerformanceEnabled,
+            networkEnabled: networkEnabled,
+            errorEnabled: errorEnabled,
+            behaviorCustomEnabled: behaviorCustomEnabled,
+            detailSessionSampleRate: detailSessionSampleRate.doubleValue,
+            // One unusable prefix only loses itself, not the rest of the policy.
+            ignoredPageURLPrefixes: pagePrefixValues.compactMap { validText($0, max: 2_000) ? $0 as? String : nil },
+            ignoredHTTPURLPrefixes: httpPrefixValues.compactMap { validHTTPURL($0) ? $0 as? String : nil },
+            ignoredErrorPatterns: ignoredErrorPatterns
         )
     }
 
@@ -680,7 +768,8 @@ public enum TraceraProtocolValidator {
             try validateErrorBreadcrumbsAndFingerprint(data, field: field)
         case ("error", "console"):
             try allowed(["severity", "message", "errorName", "stack", "sourceUrl", "line", "column", "bundlePath", "debugId", "frames", "causes", "breadcrumbs", "fingerprint"])
-            guard validSeverity(data["severity"]), validBoundedString(data["message"], max: 2_000) else { throw TraceraProtocolError.invalid(field) }
+            if data["errorName"] != nil && !validText(data["errorName"], max: 160) { throw TraceraProtocolError.invalid(field) }
+            try validateErrorDetails(data, field: field)
             try validateErrorBreadcrumbsAndFingerprint(data, field: field)
         case ("error", "resource"):
             try allowed(["severity", "tagName", "sourceUrl", "breadcrumbs", "fingerprint"])
@@ -701,7 +790,12 @@ public enum TraceraProtocolValidator {
     }
 
     private static func validateError(_ data: [String: Any], field: String) throws {
-        guard validSeverity(data["severity"]), validText(data["errorName"], max: 160), validBoundedString(data["message"], max: 2_000) else { throw TraceraProtocolError.invalid(field) }
+        guard validText(data["errorName"], max: 160) else { throw TraceraProtocolError.invalid(field) }
+        try validateErrorDetails(data, field: field)
+    }
+
+    private static func validateErrorDetails(_ data: [String: Any], field: String) throws {
+        guard validSeverity(data["severity"]), validBoundedString(data["message"], max: 2_000) else { throw TraceraProtocolError.invalid(field) }
         if data["stack"] != nil && !validBoundedString(data["stack"], max: 16_000) { throw TraceraProtocolError.invalid(field) }
         let location = ["sourceUrl", "line", "column"].filter { data[$0] != nil }
         if !location.isEmpty && (location.count != 3 || !validHTTPURL(data["sourceUrl"]) || !safeInteger(data["line"], minimum: 1) || !safeInteger(data["column"])) { throw TraceraProtocolError.invalid(field) }
@@ -829,14 +923,14 @@ public enum TraceraProtocolValidator {
     }
 
     private static func validText(_ value: Any?, max: Int, pattern: String? = nil) -> Bool {
-        guard let value = value as? String, !value.isEmpty, value == value.trimmingCharacters(in: .whitespacesAndNewlines), value.count <= max, value.unicodeScalars.allSatisfy({ $0.value > 31 && $0.value != 127 }) else { return false }
+        guard let value = value as? String, !value.isEmpty, value.isTraceraTrimmed, value.traceraLength <= max, value.unicodeScalars.allSatisfy({ $0.value > 31 && $0.value != 127 }) else { return false }
         guard let pattern else { return true }
         return value.range(of: pattern, options: .regularExpression) != nil
     }
 
     private static func validBoundedString(_ value: Any?, max: Int) -> Bool {
         guard let value = value as? String else { return false }
-        return value.count <= max
+        return value.traceraLength <= max
     }
 
     private static func number(_ value: Any?) -> Double? {
@@ -881,7 +975,7 @@ public enum TraceraProtocolValidator {
         case let number as NSNumber:
             guard CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { return }
         case let string as String:
-            guard string.count <= maxStringCharacters else { throw TraceraProtocolError.invalid(field) }
+            guard string.traceraLength <= maxStringCharacters else { throw TraceraProtocolError.invalid(field) }
         case let array as [Any]:
             guard array.count <= maxArrayLength else { throw TraceraProtocolError.invalid(field) }
             for item in array {

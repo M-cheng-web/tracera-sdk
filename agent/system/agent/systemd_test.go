@@ -36,6 +36,26 @@ func TestSystemdSnapshotRetainsLastSuccessfulInventory(t *testing.T) {
 	assert.Contains(t, manager.serviceStatsMap, "a.service", "published services must not mutate retained authority")
 }
 
+func TestIncompleteSystemdScanKeepsPreviousInventory(t *testing.T) {
+	collectedAt := time.UnixMilli(2_000)
+	manager := &systemdManager{
+		serviceStatsMap: map[string]*systemd.Service{
+			"a.service": {Name: "a.service"},
+			"z.service": {Name: "z.service"},
+		},
+		lastSuccessfulRefresh: collectedAt,
+	}
+	visited := map[string]struct{}{"a.service": {}}
+
+	manager.finishRefresh(visited, false)
+	assert.Len(t, manager.serviceStatsMap, 2)
+	assert.Equal(t, collectedAt, manager.lastSuccessfulRefresh)
+
+	manager.finishRefresh(visited, true)
+	assert.Len(t, manager.serviceStatsMap, 1)
+	assert.True(t, manager.lastSuccessfulRefresh.After(collectedAt))
+}
+
 func TestUnescapeServiceName(t *testing.T) {
 	tests := []struct {
 		input    string

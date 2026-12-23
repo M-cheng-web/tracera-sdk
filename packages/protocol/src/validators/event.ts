@@ -132,9 +132,12 @@ function validateErrorBase(
   data: Record<string, unknown>,
   field: string,
   tolerant = false,
+  nameRequired = true,
 ): void {
   severity(data.severity, `${field}.severity`);
-  text(data.errorName, `${field}.errorName`, 160);
+  if (nameRequired || data.errorName !== undefined) {
+    text(data.errorName, `${field}.errorName`, 160);
+  }
   boundedString(
     data.message,
     `${field}.message`,
@@ -620,23 +623,9 @@ function validateEventData(
       dataField,
       tolerant,
     );
-    if (data.errorName !== undefined) {
-      validateErrorBase(data, dataField, tolerant);
-      validateErrorSourceLocation(data, dataField);
-    } else {
-      severity(data.severity, `${dataField}.severity`);
-      boundedString(
-        data.message,
-        `${dataField}.message`,
-        TRACERA_PROTOCOL_LIMITS.messageCharacters,
-      );
-      if (data.stack !== undefined) boundedString(data.stack, `${dataField}.stack`, 16_000);
-      optionalText(data.bundlePath, `${dataField}.bundlePath`, 1_000);
-      optionalText(data.debugId, `${dataField}.debugId`, 120);
-      validateErrorFingerprint(data.fingerprint, `${dataField}.fingerprint`);
-      validateErrorBreadcrumbs(data.breadcrumbs, `${dataField}.breadcrumbs`, tolerant);
-      validateErrorSourceLocation(data, dataField);
-    }
+    // A console message has no error name, but every other field follows the same rules.
+    validateErrorBase(data, dataField, tolerant, false);
+    validateErrorSourceLocation(data, dataField);
     return;
   }
   if (event.type === "error" && event.name === "resource") {

@@ -1,4 +1,5 @@
 import {
+  randomId,
   resolveFinalRequestHeaders,
   type ResolveRequestHeaders,
   type Transport,
@@ -57,11 +58,11 @@ function parseRetryAfterMs(headerValue: string | null): number | null {
   if (!trimmed) return null;
   const seconds = Number(trimmed);
   if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.min(MAX_RETRY_DELAY_MS, Math.round(seconds * 1_000));
+    return Math.round(seconds * 1_000);
   }
   const timestamp = Date.parse(trimmed);
   if (Number.isFinite(timestamp)) {
-    return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, timestamp - Date.now()));
+    return Math.max(0, timestamp - Date.now());
   }
   return null;
 }
@@ -109,12 +110,14 @@ export function createBrowserCollectTransport(options: Readonly<{
       }
     }
 
+    const batchRequestId = randomId("req");
     const headers = resolveFinalRequestHeaders({
       kind: "collect",
       url: options.routes.collectUrl,
       method: "POST",
       defaultHeaders: {
         "content-type": "application/json",
+        "x-request-id": batchRequestId,
         ...(compressed ? { "content-encoding": "gzip" } : {}),
         ...(options.accessKey
           ? { "x-tracera-access-key": options.accessKey }
@@ -124,6 +127,9 @@ export function createBrowserCollectTransport(options: Readonly<{
       diagnostic: options.diagnostic,
     });
     if (!headers) return {};
+    // A hook may return a fresh object. Without this header the server could
+    // not decode the body, so fall back to plain JSON.
+    if (compressed && headers["content-encoding"] !== "gzip") requestBody = body;
 
     const maxAttempts = keepalive ? 1 : 1 + MAX_TRANSIENT_RETRIES;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -139,12 +145,12 @@ export function createBrowserCollectTransport(options: Readonly<{
         referrerPolicy: "no-referrer",
       });
 
-      if (
-        !keepalive &&
-        (response.status === 429 || response.status === 503) &&
-        attempt + 1 < maxAttempts
-      ) {
+      if (!keepalive && (response.status === 429 || response.status === 503)) {
         const retryAfter = parseRetryAfterMs(response.headers?.get("retry-after"));
+        if (retryAfter !== null && retryAfter > MAX_RETRY_DELAY_MS) {
+          return { retryAfterMs: retryAfter };
+        }
+        if (attempt + 1 >= maxAttempts) return {};
         const delay =
           retryAfter ??
           Math.min(MAX_RETRY_DELAY_MS, BASE_RETRY_DELAY_MS * (attempt + 1));
@@ -154,9 +160,13 @@ export function createBrowserCollectTransport(options: Readonly<{
       }
 
       if (keepalive || !transportOptions.readControl) return {};
+      // Gateway errors, empty 202s and non-JSON bodies carry no control data.
+      if (!response.ok) return {};
+      const controlBody = await safeJsonResponse(response);
+      if (controlBody === null) return {};
       const requestId = response.headers.get("x-request-id");
       return {
-        body: await safeJsonResponse(response),
+        body: controlBody,
         ...(requestId ? { requestId } : {}),
       };
     }

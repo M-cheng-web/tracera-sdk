@@ -323,3 +323,28 @@ func TestUploadRejectsLegacyNonSymPrefixKey(t *testing.T) {
 		t.Fatalf("expected sym_ format rejection, got %v", err)
 	}
 }
+
+func TestManifestFindsSourcemapDebugIDBehindLargeSources(t *testing.T) {
+	const debugID = "11111111-1111-4111-8111-111111111111"
+	directory := t.TempDir()
+	mapFile := filepath.Join(directory, "app.js.map")
+	large := strings.Repeat("a", 3*1024*1024)
+	content := `{"version":3,"x_nested":{"debugId":"wrong"},"names":[],"sourcesContent":["` + large + `"],"mappings":"AAAA","debugId":"` + debugID + `"}`
+	if err := os.WriteFile(mapFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metadata, _, err := buildManifest(directory, "browser_sourcemap", "io.tracera.web", "1.0.0", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if metadata.DebugID != debugID {
+		t.Fatalf("expected debugId %s, got %q", debugID, metadata.DebugID)
+	}
+
+	if err := os.WriteFile(mapFile, []byte(`{"version":3,"sources":["debugId"],"mappings":"AAAA"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := buildManifest(directory, "browser_sourcemap", "io.tracera.web", "1.0.0", "1"); err == nil || !strings.Contains(err.Error(), "debugId") {
+		t.Fatalf("expected a missing debugId error, got %v", err)
+	}
+}

@@ -26,7 +26,8 @@ for (const directory of ["plugin-page-spy", "plugin-record-screen"]) {
   if (directory === "plugin-record-screen" && !source.includes('import("rrweb")')) {
     throw new Error("plugin-record-screen does not preserve the rrweb dynamic import");
   }
-  if (directory.startsWith("plugin-") && (await stat(file)).size > 40 * 1024) {
+  // The bundled upstream runtimes are each larger than 250 KiB.
+  if (directory.startsWith("plugin-") && (await stat(file)).size > 48 * 1024) {
     throw new Error(`${directory} wrapper is large enough to indicate a bundled runtime`);
   }
 }

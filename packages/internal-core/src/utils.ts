@@ -18,6 +18,29 @@ export function deepFreeze<T>(value: T): Readonly<T> {
   return value as Readonly<T>;
 }
 
+/** Bounds text by code point; removes NUL and unpaired surrogates that JSON stores reject. */
+export function boundedText(value: string, maximum: number): string {
+  // A code point is at most two UTF-16 units, so this pre-cut is lossless.
+  const cleaned = value
+    .slice(0, maximum * 2 + 64)
+    .replace(/\u0000|[\uD800-\uDFFF]/gu, "");
+  if (cleaned.length <= maximum) return cleaned;
+  const characters = Array.from(cleaned);
+  return characters.length <= maximum
+    ? cleaned
+    : characters.slice(0, maximum).join("");
+}
+
+/** Dependency-free 32-bit digest for local equality checks; never sent on the wire. */
+export function localDigest(value: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
 export function safeMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.slice(0, 300);

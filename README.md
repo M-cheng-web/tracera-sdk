@@ -15,7 +15,7 @@ Tracera SDK 是 **Tracera** 自部署全栈监控平台的官方端侧开源仓�
 
 - **零宿主侵入与安全默认**：严守不篡改 `fetch`/`wx.request`/`uni.request` 返回值与 Promise 链、先比较再恢复（compare-before-restore）、公开 API 永不向宿主抛未捕获异常、JS Source Map `debugId` 在 SRI 与内容哈希之前注入；支持 `optOut: true` 隐私同意前静默启动与 `clearUser()` 跨标签页防串号会话轮换。
 - **严格有界与清晰边界**：事件体积、队列容量、面包屑（30 条）、录屏缓冲、自定义扩展与控制面响应全部设硬上限；单一主链路 `capture → context → beforeEvent → buffer → batch → transport`，不存在隐藏重试兜底或无界内存增长。
-- **按端区分真实可靠性模型**：Web、H5、UniApp 与微信小程序/小游戏采用轻量 best-effort 发送（支持常驻非卸载路径 ≥ 2 KiB Gzip 与 `429 Retry-After` 退避）；iOS（精简 MIT `KSCrash` + `PrivacyInfo.xcprivacy`）与 Android（精简 MIT `xCrash`，Docker NDK r28 实编 4 ABI 16KB 页对齐 AAR）采用严格四态 `deliveryReceipt` 驱动的 SQLite WAL 持久 Outbox。
+- **按端区分真实可靠性模型**：Web、H5、UniApp 与微信小程序/小游戏采用轻量 best-effort 发送（各端压缩与重试差异见[发送与重试](./docs/operations.md#发送与重试)）；iOS（精简 MIT `KSCrash` + `PrivacyInfo.xcprivacy`）与 Android（精简 MIT `xCrash`，Docker NDK r28 实编 4 ABI 16KB 页对齐 AAR）采用严格四态 `deliveryReceipt` 驱动的 SQLite WAL 持久 Outbox。
 - **独立 Go 主机监控 Agent（`agent/system`）**：独立于应用 Collect 协议域，纯出站 HTTPS/WSS + 双 32 字节随机数 Ed25519 挑战 + 私有 CA + 双向宽容 1.x 协议，覆盖主机资源、Docker 容器脱敏实时日志与 OOM/异常退出崩溃遗言。
 
 ---
@@ -59,11 +59,12 @@ const tracera = createTracera({
 ```
 
 ```ts
-// 服务端（Node.js）：使用 @tracera/protocol 严格解析与校验
-import { parseBeaconRequest, parseCollectRequest } from "@tracera/protocol";
+// 服务端（Node.js）：使用 @tracera/protocol 解析与校验，单个无效事件不影响同批其他事件
+import { parseBeaconRequest, parseCollectRequestTolerant } from "@tracera/protocol";
 
-const batch = parseCollectRequest(await request.json());
-// 按自身持久化、鉴权与限流策略处理 batch.meta 与 batch.events
+// readCollectBody 负责有上限的 gzip 解压，实现见 examples/custom-server
+const batch = parseCollectRequestTolerant(await readCollectBody(request));
+// 按自身持久化、鉴权与限流策略处理 batch.meta 与 batch.events，再返回 deliveryReceipt
 ```
 
 完整协议约束、Receipt/Artifact 边界与可运行参考实现见 [实现兼容服务端](./docs/server.md)、[examples/custom-server](./examples/custom-server) 与 [设计背景](./docs/design-principles.md)。
@@ -94,8 +95,8 @@ const batch = parseCollectRequest(await request.json());
 
 - `@tracera/protocol`（`packages/protocol`）& `protocol/`：无 DOM 依赖的 V2 严格解析器、JSON Schema、事件目录、限制与语言中立符合性 Fixture
 - `@tracera/browser`（`packages/browser`）：Web / H5 / 主流前端框架与 Electron Renderer 零侵入运行时
-- `@tracera/plugin-page-spy`（`packages/plugin-page-spy`）：按需动态加载的 PageSpy 远程调试插件（内置默认脱敏）
-- `@tracera/plugin-record-screen`（`packages/plugin-record-screen`）：按需加载的压缩录屏插件（默认关闭 Canvas 劫持）
+- `@tracera/plugin-page-spy`（`packages/plugin-page-spy`，交付为 `@tracera/browser/page-spy`）：按需动态加载的 PageSpy 远程调试插件（内置默认脱敏）
+- `@tracera/plugin-record-screen`（`packages/plugin-record-screen`，交付为 `@tracera/browser/record-screen`）：按需加载的压缩录屏插件（默认关闭 Canvas 劫持）
 - `@tracera/uniapp`（`packages/uniapp`）：UniApp 多端适配包（按编译目标映射真实运行域）
 - `@tracera/wechat-miniapp`（`packages/wechat-miniapp`）：原生微信小程序（`createTraceraWeChatMiniApp`）与微信小游戏（`createTraceraWeChatMiniGame`）运行时
 - `native/apple`：Swift Package / CocoaPods 产品 `Tracera`（内置精简 MIT `KSCrash`、`PrivacyInfo.xcprivacy` 与 `LICENSE-APSL-2.0`）
@@ -108,7 +109,7 @@ const batch = parseCollectRequest(await request.json());
 
 ## 独立构建、验证与本地示例
 
-环境要求：Node.js `22.x`（推荐 `22.23.1`，见 `.nvmrc`）、pnpm `10.28.2`，运行 Go 测试需本地 Go `1.27.5` 或 Docker。全部 JS/TS 包、协议校验、示例与 Go 模块均可完全脱离闭源服务端仓库独立构建和验证：
+环境要求：Node.js `>=22.22.2 <23`（推荐 `22.23.1`，见 `.nvmrc`）、pnpm `10.28.2`，运行 Go 测试需本地 Go `1.27.5` 或 Docker。全部 JS/TS 包、协议校验、示例与 Go 模块均可完全脱离闭源服务端仓库独立构建和验证：
 
 ```bash
 pnpm install --frozen-lockfile

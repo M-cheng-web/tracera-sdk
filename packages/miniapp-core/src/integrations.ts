@@ -14,31 +14,35 @@ import type {
   RequestInstrumentationState,
 } from "./types";
 
+/** Hosts keep a backgrounded app alive for about five seconds. */
+export const BACKGROUND_FLUSH_BUDGET_MS = 4_000;
+
 function wrapLifecycle(
   definition: Record<string, unknown>,
   name: string,
   callback: (host: unknown, args: unknown[]) => void,
 ): Record<string, unknown> {
   const original = definition[name];
-  return {
-    ...definition,
-    [name](this: unknown, ...args: unknown[]) {
-      let result: unknown;
+  // The base library also reads inherited handlers, so copy them as well.
+  const wrapped: Record<string, unknown> = {};
+  for (const key in definition) wrapped[key] = definition[key];
+  wrapped[name] = function (this: unknown, ...args: unknown[]) {
+    let result: unknown;
+    try {
+      result =
+        typeof original === "function"
+          ? original.apply(this, args)
+          : undefined;
+    } finally {
       try {
-        result =
-          typeof original === "function"
-            ? original.apply(this, args)
-            : undefined;
-      } finally {
-        try {
-          callback(this, args);
-        } catch {
-          // Instrumentation must never replace a host lifecycle result/error.
-        }
+        callback(this, args);
+      } catch {
+        // Instrumentation must never replace a host lifecycle result/error.
       }
-      return result;
-    },
+    }
+    return result;
   };
+  return wrapped;
 }
 
 export function installMiniAppIntegrations(
@@ -91,7 +95,7 @@ export function installMiniAppIntegrations(
         wrapped = wrapLifecycle(wrapped, "onHide", () => {
           input.client.pageHide("pagehide", now());
           input.client.appBackground("app_hide", now());
-          void input.client.flush(1_000);
+          void input.client.flush(BACKGROUND_FLUSH_BUDGET_MS);
         });
         return originalApp.call(input.globals, wrapped);
       };

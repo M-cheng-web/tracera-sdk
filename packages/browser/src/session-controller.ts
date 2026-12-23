@@ -10,6 +10,7 @@ import {
   type TrafficAttributionV2,
 } from "@tracera/protocol";
 
+const AUTH_ROTATE_SETTLE_MS = 1_000;
 const CLIENT_ID_KEY = "tracera:client-id:v1";
 const SESSION_KEY_PREFIX = "tracera:session:v3:";
 const SESSION_STORAGE_VERSION = 3;
@@ -80,22 +81,31 @@ export type BrowserSessionBroadcastCallbacks = Readonly<{
   isActive: () => boolean;
   onConflict: () => void;
   onAuthRotate: () => void;
+  hasUser: () => boolean;
 }>;
 
 export class BrowserSessionController {
   readonly #manager: SessionManager;
   readonly #tabInstanceId = randomId("tab");
   #channel: BroadcastChannel | null = null;
+  readonly #scope: string;
+  #authRotatedAt = Number.NEGATIVE_INFINITY;
+  #pendingAuthRotate: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     options: Readonly<{
       scope: string;
       idleTimeoutMs: number;
       optedOut: boolean;
+      initialUserId?: string | undefined;
       getDetailSessionSampleRate: () => number;
     }>,
   ) {
+    this.#scope = options.scope;
     this.#manager = new SessionManager({
+      ...(options.initialUserId === undefined
+        ? {}
+        : { initialUserId: options.initialUserId }),
       storageKeyPrefix: SESSION_KEY_PREFIX,
       storageVersion: SESSION_STORAGE_VERSION,
       scope: options.scope,
@@ -147,6 +157,14 @@ export class BrowserSessionController {
     return this.#manager.rotate(now, hooks);
   }
 
+  setUser(userId: string | undefined): void {
+    this.#manager.setUser(userId);
+  }
+
+  belongsToOtherUser(userId: string): boolean {
+    return this.#manager.belongsToOtherUser(userId);
+  }
+
   setOptedOut(optedOut: boolean, now = Date.now()): void {
     this.#manager.setOptedOut(optedOut, now);
   }
@@ -157,7 +175,9 @@ export class BrowserSessionController {
   ): () => void {
     if (typeof BroadcastChannel !== "function") return () => undefined;
     try {
-      const channel = new BroadcastChannel(`tracera:session:${cacheKey}`);
+      const channel = new BroadcastChannel(
+        `tracera:session:${cacheKey}:${encodeURIComponent(this.#scope)}`,
+      );
       channel.onmessage = (event: MessageEvent) => {
         if (!callbacks.isActive()) return;
         const msg = event.data as
@@ -181,7 +201,7 @@ export class BrowserSessionController {
           return;
         }
         if (msg.type === "auth-rotate") {
-          callbacks.onAuthRotate();
+          this.#receiveAuthRotate(callbacks);
         }
       };
       this.#channel = channel;
@@ -193,6 +213,7 @@ export class BrowserSessionController {
         });
       }
       return () => {
+        clearTimeout(this.#pendingAuthRotate);
         try {
           channel.close();
         } catch {
@@ -208,7 +229,29 @@ export class BrowserSessionController {
     }
   }
 
+  /**
+   * One logout usually reaches every tab twice: through this channel and through
+   * the application's own cross-tab handling. Each tab must rotate only once.
+   */
+  #receiveAuthRotate(callbacks: BrowserSessionBroadcastCallbacks): void {
+    if (Date.now() - this.#authRotatedAt < AUTH_ROTATE_SETTLE_MS) return;
+    if (!callbacks.hasUser()) {
+      this.#authRotatedAt = Date.now();
+      callbacks.onAuthRotate();
+      return;
+    }
+    // This tab still shows a user, so its own logout is probably on the way.
+    clearTimeout(this.#pendingAuthRotate);
+    this.#pendingAuthRotate = setTimeout(() => {
+      if (!callbacks.isActive()) return;
+      this.#authRotatedAt = Date.now();
+      callbacks.onAuthRotate();
+    }, AUTH_ROTATE_SETTLE_MS);
+  }
+
   broadcastAuthRotate(): void {
+    clearTimeout(this.#pendingAuthRotate);
+    this.#authRotatedAt = Date.now();
     try {
       this.#channel?.postMessage({
         type: "auth-rotate",

@@ -1,4 +1,5 @@
 import {
+  BACKGROUND_FLUSH_BUDGET_MS,
   TRACERA_RUNTIME_PLATFORM,
   createMiniAppCore,
   type MiniAppAdapter,
@@ -16,7 +17,8 @@ import {
   type RuntimeContextSnapshot,
 } from "@tracera/internal-core";
 import { resolveSdkRoutes } from "@tracera/protocol";
-import { systemMeta } from "./platform";
+import { createInertUniAppClient } from "./inert-client";
+import { UnsupportedUniPlatformError, systemMeta } from "./platform";
 import {
   installUniRequestCollector,
   type UniRequestCollectorHandle,
@@ -113,9 +115,18 @@ function contextSnapshot(
 
 export function createTraceraUniApp(options: UniAppOptions): UniAppClient {
   if (!options?.uni || typeof options.uni.request !== "function") {
-    throw new TypeError("uni runtime is required");
+    return createInertUniAppClient(
+      "UNI_RUNTIME_UNAVAILABLE",
+      "uni.request is unavailable, so nothing is collected. For H5 builds set h5.optimization.treeShaking.enable to false in manifest.json.",
+    );
   }
-  const platform = systemMeta(options.uni);
+  let platform: ReturnType<typeof systemMeta>;
+  try {
+    platform = systemMeta(options.uni);
+  } catch (error) {
+    if (!(error instanceof UnsupportedUniPlatformError)) throw error;
+    return createInertUniAppClient("UNI_PLATFORM_UNSUPPORTED", error.message);
+  }
   const { runtimePlatform, framework: _framework, ...deviceMeta } = platform;
   const localListeners: {
     [K in UniAppLocalEventName]: Set<(payload: UniAppLocalEventMap[K]) => void>;
@@ -271,6 +282,9 @@ export function createTraceraUniApp(options: UniAppOptions): UniAppClient {
   let state: "active" | "destroying" | "destroyed" = "active";
   let destroyPromise: Promise<void> | undefined;
 
+  // The host listener and an application's own App hooks may both report the
+  // same transition; only a real change is a fact.
+  let appVisibility: "foreground" | "background" | undefined;
   const lifecycleCleanups: Array<() => void> = [];
   const client: UniAppClient = {
     track(name, data = {}, eventOptions = {}) {
@@ -396,10 +410,15 @@ export function createTraceraUniApp(options: UniAppOptions): UniAppClient {
       notify("lifecycle", "app_start", core.appStart(kind));
     },
     async onAppHide() {
-      notify("lifecycle", "app_background", core.appBackground("app_hide"));
-      await core.flush(1_000);
+      if (appVisibility !== "background") {
+        appVisibility = "background";
+        notify("lifecycle", "app_background", core.appBackground("app_hide"));
+      }
+      await core.flush(BACKGROUND_FLUSH_BUDGET_MS);
     },
     onAppShow() {
+      if (appVisibility === "foreground") return;
+      appVisibility = "foreground";
       notify("lifecycle", "app_foreground", core.appForeground("app_show"));
     },
     onPageHide(reason = "pagehide") {

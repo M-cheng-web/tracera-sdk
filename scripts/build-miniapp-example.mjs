@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import process from "node:process";
+import { pnpm } from "./pnpm.mjs";
 
 const platform = process.argv[2];
 const definitions = {
@@ -23,7 +24,7 @@ rmSync(output, { recursive: true, force: true });
 mkdirSync(pageOutput, { recursive: true });
 
 const esbuild = (...arguments_) =>
-  execFileSync("pnpm", ["exec", "esbuild", ...arguments_], {
+  execFileSync(...pnpm("exec", "esbuild", ...arguments_), {
     cwd: workspace,
     env: process.env,
     stdio: "inherit",

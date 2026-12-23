@@ -2,7 +2,6 @@ package io.tracera.protocol
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URI
 import kotlin.math.floor
 
 data class DeliveryReceipt @JvmOverloads constructor(
@@ -23,7 +22,7 @@ data class DeliveryReceipt @JvmOverloads constructor(
 }
 
 data class RemoteCollectionPolicy(
-    val revision: Int,
+    val revision: Long,
     val expiresAt: Long,
     val basePerformanceEnabled: Boolean,
     val networkEnabled: Boolean,
@@ -37,7 +36,9 @@ data class RemoteCollectionPolicy(
 
 data class DurableCollectSuccess(
     val receipt: DeliveryReceipt,
-    val collectionPolicy: RemoteCollectionPolicy,
+    /** `null` when the response carried no valid policy; keep the previous one. */
+    val collectionPolicy: RemoteCollectionPolicy?,
+    val diagnostics: List<String> = emptyList(),
 )
 
 class ProtocolValidationException(field: String) : IllegalArgumentException("TRACERA_PROTOCOL_VALIDATION_FAILED:$field")
@@ -150,26 +151,35 @@ object ProtocolValidator {
         if (json.toByteArray().size > 64 * 1024) fail("response")
         val root = JSONObject(json)
         // Tolerant Reader: accept additive optional fields on response, result, and collectionPolicy.
-        if (root.opt("success") != true || root.optString("message") != "" || root.optString("code") != "SUCCESS" || !safeInteger(root.opt("timestamp"), 1) || !text(root.opt("requestId"), 160) || responseRequestId != null && root.optString("requestId") != responseRequestId) fail("response")
+        // Delivery, policy and plugin control are independent facts: only the receipt decides what
+        // leaves the queue, so an unusable policy or control is reported and never voids it.
+        if (root.opt("success") != true || root.optString("message") != "" || root.optString("code") != "SUCCESS" || !safeInteger(root.opt("timestamp"), 1) || !text(root.opt("requestId"), 160)) fail("response")
         val result = root.optJSONObject("result") ?: fail("response.result")
         if (result.optInt("schemaVersion", -1) != 2) fail("response.result.schemaVersion")
+        val receipt = result.optJSONObject("deliveryReceipt") ?: fail("response.result.deliveryReceipt")
+        val delivery = validateReceipt(receipt.toString(), expectedBatchId, requestedEventIds)
+        if (responseRequestId != null && root.optString("requestId") != responseRequestId) {
+            return DurableCollectSuccess(delivery, null, listOf("RESPONSE_REQUEST_ID_MISMATCH"))
+        }
+        val diagnostics = mutableListOf<String>()
+        val policy = runCatching { parseRemotePolicy(result) }.getOrElse {
+            diagnostics += "COLLECTION_POLICY_REJECTED"
+            null
+        }
+        runCatching { validatePluginControls(result) }.onFailure { diagnostics += "PLUGIN_CONTROLS_REJECTED" }
+        return DurableCollectSuccess(delivery, policy, diagnostics)
+    }
+
+    private fun parseRemotePolicy(result: JSONObject): RemoteCollectionPolicy {
         val policy = result.optJSONObject("collectionPolicy") ?: fail("response.result.collectionPolicy")
         if (policy.optInt("schemaVersion", -1) != 2 || !safeInteger(policy.opt("revision"), 1) || !safeInteger(policy.opt("expiresAt"), 1) || policy.opt("basePerformanceEnabled") !is Boolean || policy.opt("networkEnabled") !is Boolean || policy.opt("errorEnabled") !is Boolean || policy.opt("behaviorCustomEnabled") !is Boolean || !finite(policy.opt("detailSessionSampleRate"), 0.0, 1.0)) fail("response.result.collectionPolicy")
         val pagePrefixes = policy.optJSONArray("ignoredPageUrlPrefixes") ?: fail("response.result.collectionPolicy.ignoredPageUrlPrefixes")
-        if (pagePrefixes.length() > 64 || (0 until pagePrefixes.length()).any { !httpUrl(pagePrefixes.opt(it)) && !text(pagePrefixes.opt(it), 2_000) }) fail("response.result.collectionPolicy.ignoredPageUrlPrefixes")
+        if (pagePrefixes.length() > 64) fail("response.result.collectionPolicy.ignoredPageUrlPrefixes")
         val httpPrefixes = policy.optJSONArray("ignoredHttpUrlPrefixes") ?: fail("response.result.collectionPolicy.ignoredHttpUrlPrefixes")
-        if (httpPrefixes.length() > 64 || (0 until httpPrefixes.length()).any { !httpUrl(httpPrefixes.opt(it)) }) fail("response.result.collectionPolicy.ignoredHttpUrlPrefixes")
-        val plugins = result.optJSONObject("pluginControls") ?: fail("response.result.pluginControls")
-        if (plugins.length() > 8 || encodedBytes(plugins) > 32 * 1024) fail("response.result.pluginControls")
-        for (name in plugins.keys()) {
-            if (!text(name, 80, Regex("^[a-z][a-z0-9-]*$"))) fail("response.result.pluginControls")
-            validateJson(plugins.optJSONObject(name) ?: fail("response.result.pluginControls.$name"), "response.result.pluginControls.$name")
-        }
-        val receipt = result.optJSONObject("deliveryReceipt") ?: fail("response.result.deliveryReceipt")
-        fun strings(name: String): List<String> {
-            val values = policy.getJSONArray(name)
-            return (0 until values.length()).map(values::getString)
-        }
+        if (httpPrefixes.length() > 64) fail("response.result.collectionPolicy.ignoredHttpUrlPrefixes")
+        // One unusable prefix only loses itself, not the rest of the policy.
+        fun strings(values: JSONArray, accepts: (Any?) -> Boolean): List<String> =
+            (0 until values.length()).map(values::opt).filter(accepts).map { it as String }
         val ignoredErrorPatterns = if (policy.has("ignoredErrorPatterns")) {
             val arr = policy.optJSONArray("ignoredErrorPatterns") ?: fail("response.result.collectionPolicy.ignoredErrorPatterns")
             if (arr.length() > 64) fail("response.result.collectionPolicy.ignoredErrorPatterns")
@@ -179,22 +189,35 @@ object ProtocolValidator {
                 pat as String
             }
         } else emptyList()
-        return DurableCollectSuccess(
-            receipt = validateReceipt(receipt.toString(), expectedBatchId, requestedEventIds),
-            collectionPolicy = RemoteCollectionPolicy(
-                revision = policy.getInt("revision"),
-                expiresAt = policy.getLong("expiresAt"),
-                basePerformanceEnabled = policy.getBoolean("basePerformanceEnabled"),
-                networkEnabled = policy.getBoolean("networkEnabled"),
-                errorEnabled = policy.getBoolean("errorEnabled"),
-                behaviorCustomEnabled = policy.getBoolean("behaviorCustomEnabled"),
-                detailSessionSampleRate = policy.getDouble("detailSessionSampleRate"),
-                ignoredPageUrlPrefixes = strings("ignoredPageUrlPrefixes"),
-                ignoredHttpUrlPrefixes = strings("ignoredHttpUrlPrefixes"),
-                ignoredErrorPatterns = ignoredErrorPatterns,
-            ),
+        return RemoteCollectionPolicy(
+            revision = policy.getLong("revision"),
+            expiresAt = policy.getLong("expiresAt"),
+            basePerformanceEnabled = policy.getBoolean("basePerformanceEnabled"),
+            networkEnabled = policy.getBoolean("networkEnabled"),
+            errorEnabled = policy.getBoolean("errorEnabled"),
+            behaviorCustomEnabled = policy.getBoolean("behaviorCustomEnabled"),
+            detailSessionSampleRate = policy.getDouble("detailSessionSampleRate"),
+            ignoredPageUrlPrefixes = strings(pagePrefixes) { text(it, 2_000) },
+            ignoredHttpUrlPrefixes = strings(httpPrefixes, ::httpUrl),
+            ignoredErrorPatterns = ignoredErrorPatterns,
         )
     }
+
+    private fun validatePluginControls(result: JSONObject) {
+        val plugins = result.optJSONObject("pluginControls") ?: fail("response.result.pluginControls")
+        if (plugins.length() > 8 || encodedBytes(plugins) > 32 * 1024) fail("response.result.pluginControls")
+        for (name in plugins.keys()) {
+            if (!text(name, 80, Regex("^[a-z][a-z0-9-]*$"))) fail("response.result.pluginControls")
+            validateJson(plugins.optJSONObject(name) ?: fail("response.result.pluginControls.$name"), "response.result.pluginControls.$name")
+        }
+    }
+
+    /** Whether a breadcrumb may carry this `data`; one that may not would reject its whole error. */
+    @JvmStatic
+    fun acceptsBreadcrumbData(value: JSONObject): Boolean = runCatching {
+        validateJson(value, "event.data.breadcrumbs.data")
+        encodedBytes(value) <= 1_024
+    }.getOrDefault(false)
 
     private fun validateMeta(value: JSONObject) {
         exact(value, setOf("sentAt", "sdkName", "sdkVersion", "runtimePlatform", "framework", "sessionId", "clientId", "userId", "userName", "environment", "appVersion", "deviceType", "deviceModel", "os", "browserType", "networkType", "screenWidth", "screenHeight", "tags", "attribution", "collectionPolicy", "build"), "meta")
@@ -353,7 +376,8 @@ object ProtocolValidator {
             }
             "error" to "console" -> {
                 allowed("severity", "message", "errorName", "stack", "sourceUrl", "line", "column", "bundlePath", "debugId", "frames", "causes", "breadcrumbs", "fingerprint")
-                if (!severity(data.opt("severity")) || !boundedString(data.opt("message"), 2_000)) fail(field)
+                if (data.has("errorName") && !text(data.opt("errorName"), 160)) fail(field)
+                validateErrorDetails(data, field)
                 validateErrorBreadcrumbsAndFingerprint(data, field)
             }
             "error" to "resource" -> {
@@ -372,7 +396,12 @@ object ProtocolValidator {
     }
 
     private fun validateError(data: JSONObject, field: String) {
-        if (!severity(data.opt("severity")) || !text(data.opt("errorName"), 160) || !boundedString(data.opt("message"), 2_000) || data.has("stack") && !boundedString(data.opt("stack"), 16_000)) fail(field)
+        if (!text(data.opt("errorName"), 160)) fail(field)
+        validateErrorDetails(data, field)
+    }
+
+    private fun validateErrorDetails(data: JSONObject, field: String) {
+        if (!severity(data.opt("severity")) || !boundedString(data.opt("message"), 2_000) || data.has("stack") && !boundedString(data.opt("stack"), 16_000)) fail(field)
         val location = listOf("sourceUrl", "line", "column").filter(data::has)
         if (location.isNotEmpty() && (location.size != 3 || !httpUrl(data.opt("sourceUrl")) || !safeInteger(data.opt("line"), 1) || !safeInteger(data.opt("column")))) fail(field)
         if (data.has("bundlePath") && !text(data.opt("bundlePath"), 1_000)) fail("$field.bundlePath")
@@ -549,7 +578,7 @@ object ProtocolValidator {
 
     private fun text(value: Any?, maximum: Int, pattern: Regex? = null): Boolean {
         val candidate = value as? String ?: return false
-        return candidate.isNotEmpty() && candidate == candidate.trim() && candidate.codePointCount(0, candidate.length) <= maximum && candidate.none { it.code < 32 || it.code == 127 } && (pattern == null || pattern.matches(candidate))
+        return candidate.isNotEmpty() && candidate == candidate.trim { it.isWhitespace() || it == '\uFEFF' } && candidate.codePointCount(0, candidate.length) <= maximum && candidate.none { it.code < 32 || it.code == 127 } && (pattern == null || pattern.matches(candidate))
     }
 
     private fun boundedString(value: Any?, maximum: Int): Boolean = value is String && value.codePointCount(0, value.length) <= maximum
@@ -568,12 +597,8 @@ object ProtocolValidator {
     private fun httpUrl(value: Any?): Boolean {
         val candidate = value as? String ?: return false
         if (!text(candidate, 2_000)) return false
-        return try {
-            val uri = URI(candidate)
-            uri.scheme?.lowercase() in setOf("http", "https") && uri.host != null && uri.userInfo == null && uri.rawQuery == null && uri.rawFragment == null
-        } catch (_: Exception) {
-            false
-        }
+        val url = HttpUrls.parse(candidate) ?: return false
+        return !url.hasUserInfo && !url.hasQuery && !url.hasFragment
     }
 
     private fun severity(value: Any?): Boolean = value in setOf("warning", "error", "fatal")

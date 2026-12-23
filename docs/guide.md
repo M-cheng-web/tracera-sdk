@@ -14,7 +14,7 @@
 > Tracera SDK 不发布到 npm Registry。请从同版本 `tracera-release` 下载 `tracera-sdk-browser-<version>.zip`（解压得到离线 `.tgz` 与配套 `SKILL.md`），或在本仓库本地构建后离线安装：
 
 ```bash
-pnpm add ./tracera-browser-1.0.0.tgz
+pnpm add ./tracera-sdk-browser-1.0.0.tgz
 ```
 
 ```ts
@@ -111,7 +111,7 @@ await tracera.destroy();
 
 ## 自部署 Tracera
 
-在 Tracera 中创建应用，从应用详情复制平台给出的 `serverUrl + accessKey`；不要根据 `projectId` 自行拼接凭据。Browser `serverUrl` 的最后一个路径段固定为 `/api`。自部署环境负责 Origin 策略、限流和服务端 License。SDK 绝不解释商业状态或服务端接收结果，也不会重试拒绝请求。
+在 Tracera 中创建应用，从应用详情复制平台给出的 `serverUrl + accessKey`；不要根据 `projectId` 自行拼接凭据。Browser `serverUrl` 的最后一个路径段固定为 `/api`。自部署环境负责 Origin 策略、限流和服务端 License。SDK 不解释商业状态，也不会重试被拒绝的请求；限流与临时不可用时的处理见[发送与重试](./operations.md#发送与重试)。
 
 完成初始化后，在真实页面产生一次访问、请求或错误，再回到 Admin 检查统计概览、事件或会话。SDK 返回本地 `accepted` 只表示通过本地采集边界，不能替代 Admin 中的服务端接收结果。
 
@@ -119,4 +119,4 @@ await tracera.destroy();
 
 ## 自定义服务端
 
-设置 `authentication: "custom"`，在接收端安装 `@tracera/protocol`，并用导出的严格解析器处理每个输入。Custom Server 不需要伪造 Tracera Access Key。只有服务需要 Bearer 或自定义 Header 时才使用 `resolveRequestHeaders`；只有同时接收页面退出 Beacon 时才使用 `beforeBeacon`。服务可以按自身策略接收、聚合或拒绝；如果实现插件控制，必须使用严格 Control Envelope。参见 [Client API](./api.md) 与[服务端实现](./server.md)。不得静默移除未知字段或接收旧协议 Payload。
+设置 `authentication: "custom"`，在接收端安装 `@tracera/protocol`，并用 `parseCollectRequestTolerant` 与 `parseBeaconRequest` 处理输入。Custom Server 不需要伪造 Tracera Access Key。只有服务需要 Bearer 或自定义 Header 时才使用 `resolveRequestHeaders`；只有同时接收页面退出 Beacon 时才使用 `beforeBeacon`。服务可以按自身策略接收、聚合或拒绝；如果实现插件控制，必须使用严格 Control Envelope。参见 [Client API](./api.md) 与[服务端实现](./server.md)。宽容解析会列出被跳过与被拒绝的事件，应写入回执，不得静默丢弃，也不得接收旧协议 Payload。

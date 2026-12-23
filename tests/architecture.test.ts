@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative as nativeRelative, resolve, sep } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
+
+function relative(from: string, to: string): string {
+  return nativeRelative(from, to).split(sep).join("/");
+}
 
 function sourceFiles(directory: string): string[] {
   const absolute = resolve(root, directory);
@@ -10,7 +14,13 @@ function sourceFiles(directory: string): string[] {
     const path = join(absolute, entry.name);
     if (
       entry.isDirectory() &&
-      !new Set(["dist", "build", "node_modules", ".gradle"]).has(entry.name)
+      !new Set([
+        "dist",
+        "miniprogram_dist",
+        "build",
+        "node_modules",
+        ".gradle",
+      ]).has(entry.name)
     ) {
       return sourceFiles(relative(root, path));
     }
@@ -164,9 +174,9 @@ describe("SDK architecture boundaries", () => {
       "utf8",
     );
     expect(candidate).toContain(
-      'execFileSync("pnpm", ["build"], { cwd: root, stdio: "inherit" })',
+      'execFileSync(...pnpm("build"), { cwd: root, stdio: "inherit" })',
     );
-    expect(candidate.indexOf('execFileSync("pnpm", ["build"]')).toBeLessThan(
+    expect(candidate.indexOf('execFileSync(...pnpm("build")')).toBeLessThan(
       candidate.indexOf('"pack",'),
     );
   });

@@ -31,7 +31,7 @@ flowchart LR
   Candidate --> Pipeline[共享校验与 Pipeline]
   Pipeline --> Buffer[按上下文分段的有界 Buffer]
   Buffer --> Batch[严格 Collect 请求]
-  Batch --> Transport[一次 best-effort 传输尝试]
+  Batch --> Transport[有界 best-effort 传输]
   Transport --> Server[Tracera 或兼容服务端]
   Server --> Store[校验、存储与聚合]
   Store --> Admin[Admin 权威结果]

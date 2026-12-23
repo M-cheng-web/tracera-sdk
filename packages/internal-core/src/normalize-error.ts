@@ -6,7 +6,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@tracera/protocol";
-import { stripControlChars } from "./utils";
+import { boundedText, stripControlChars } from "./utils";
 
 const MAX_MESSAGE = 2_000;
 const MAX_STACK = 16_000;
@@ -23,10 +23,8 @@ const V8_FRAME_BARE =
 const JSC_FRAME =
   /^\s*(?:(.*?)@)?([^@\s()]+):(\d+):(\d+)\s*$/u;
 
-function truncate(value: string, maximum: number): string {
-  const characters = Array.from(value);
-  return characters.length <= maximum ? value : characters.slice(0, maximum).join("");
-}
+const truncate = boundedText;
+const MAX_SERIALIZED_NODES = 500;
 
 function safeString(value: unknown, fallback: string): string {
   try {
@@ -48,7 +46,10 @@ function safeJsonValue(
   value: unknown,
   depth: number,
   seen: WeakSet<object>,
+  budget: { nodes: number },
 ): JsonValue {
+  budget.nodes -= 1;
+  if (budget.nodes < 0) return "[Truncated]";
   if (value === null || typeof value === "boolean" || typeof value === "string") {
     return typeof value === "string" ? truncate(value, 1_000) : value;
   }
@@ -67,7 +68,7 @@ function safeJsonValue(
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      return value.slice(0, 20).map((entry) => safeJsonValue(entry, depth + 1, seen));
+      return value.slice(0, 20).map((entry) => safeJsonValue(entry, depth + 1, seen, budget));
     }
     const result: JsonObject = {};
     for (const key of Object.keys(value).sort().slice(0, 20)) {
@@ -77,7 +78,7 @@ function safeJsonValue(
       } catch {
         entry = "[Thrown getter]";
       }
-      result[truncate(key, 120)] = safeJsonValue(entry, depth + 1, seen);
+      result[truncate(key, 120)] = safeJsonValue(entry, depth + 1, seen, budget);
     }
     return result;
   } finally {
@@ -87,7 +88,9 @@ function safeJsonValue(
 
 export function safeSerializeUnknown(value: unknown): string {
   try {
-    const serialized = JSON.stringify(safeJsonValue(value, 0, new WeakSet()));
+    const serialized = JSON.stringify(
+      safeJsonValue(value, 0, new WeakSet(), { nodes: MAX_SERIALIZED_NODES }),
+    );
     return truncate(
       serialized ?? safeString(value, "[Unserializable]"),
       MAX_MESSAGE,
@@ -253,13 +256,41 @@ function parseSingleStackLine(
   };
 }
 
-function collectDebugIdIndex(baseUrl?: string): Readonly<{
+function httpOrigin(file: string | undefined, baseUrl?: string): string | undefined {
+  return file ? parsePortableHttpUrl(file, baseUrl)?.origin : undefined;
+}
+
+type DebugIdIndex = Readonly<{
   byExact: Map<string, string>;
-  byBundlePath: Map<string, string>;
+  byBundlePath: Map<string, Readonly<{ debugId: string; origin?: string }>>;
   byBasename: Map<string, string | null>;
-}> {
+}>;
+
+/** Path-only matches must never attribute a third-party file to an app bundle. */
+function findDebugId(
+  index: DebugIdIndex,
+  file: string | undefined,
+  bundlePath: string | undefined,
+  baseUrl?: string,
+): string | undefined {
+  const exact = file ? index.byExact.get(file) : undefined;
+  if (exact || !bundlePath) return exact;
+  const origin = httpOrigin(file, baseUrl);
+  const byPath = index.byBundlePath.get(bundlePath);
+  if (byPath && (!origin || !byPath.origin || byPath.origin === origin)) {
+    return byPath.debugId;
+  }
+  if (origin && origin !== httpOrigin(baseUrl)) return undefined;
+  const basename = bundlePath.split("/").pop();
+  return (basename && index.byBasename.get(basename)) || undefined;
+}
+
+function collectDebugIdIndex(baseUrl?: string): DebugIdIndex {
   const byExact = new Map<string, string>();
-  const byBundlePath = new Map<string, string>();
+  const byBundlePath = new Map<
+    string,
+    Readonly<{ debugId: string; origin?: string }>
+  >();
   const byBasename = new Map<string, string | null>();
   const register = (key: string, debugId: string) => {
     const sanitizedFile = sanitizeFrameFile(key, baseUrl);
@@ -269,7 +300,8 @@ function collectDebugIdIndex(baseUrl?: string): Readonly<{
     const bundlePath = normalizeBundlePath(key, baseUrl);
     if (bundlePath) {
       if (!byBundlePath.has(bundlePath)) {
-        byBundlePath.set(bundlePath, debugId);
+        const origin = httpOrigin(key);
+        byBundlePath.set(bundlePath, { debugId, ...(origin ? { origin } : {}) });
       }
       const basename = bundlePath.split("/").pop();
       if (basename) {
@@ -327,25 +359,12 @@ export function lookupJsDebugId(
 ): string | undefined {
   if (!fileOrUrl && !bundlePath) return undefined;
   const index = collectDebugIdIndex(baseUrl);
-  if (fileOrUrl) {
-    const exact = sanitizeFrameFile(fileOrUrl, baseUrl);
-    if (exact) {
-      const hit = index.byExact.get(exact);
-      if (hit) return hit;
-    }
-  }
-  const normalizedBundle =
-    bundlePath ?? (fileOrUrl ? normalizeBundlePath(fileOrUrl, baseUrl) : undefined);
-  if (normalizedBundle) {
-    const hit = index.byBundlePath.get(normalizedBundle);
-    if (hit) return hit;
-    const basename = normalizedBundle.split("/").pop();
-    if (basename) {
-      const baseHit = index.byBasename.get(basename);
-      if (baseHit) return baseHit;
-    }
-  }
-  return undefined;
+  return findDebugId(
+    index,
+    fileOrUrl ? sanitizeFrameFile(fileOrUrl, baseUrl) : undefined,
+    bundlePath ?? (fileOrUrl ? normalizeBundlePath(fileOrUrl, baseUrl) : undefined),
+    baseUrl,
+  );
 }
 
 export function extractJsErrorFrames(
@@ -361,15 +380,7 @@ export function extractJsErrorFrames(
     if (!parsed) continue;
     const file = sanitizeFrameFile(parsed.rawFile, baseUrl);
     const bundlePath = normalizeBundlePath(parsed.rawFile, baseUrl);
-    let debugId: string | undefined;
-    if (file) debugId = index.byExact.get(file);
-    if (!debugId && bundlePath) {
-      debugId = index.byBundlePath.get(bundlePath);
-      if (!debugId) {
-        const basename = bundlePath.split("/").pop();
-        if (basename) debugId = index.byBasename.get(basename) ?? undefined;
-      }
-    }
+    const debugId = findDebugId(index, file, bundlePath, baseUrl);
     frames.push(
       Object.freeze({
         ...(file ? { file } : {}),
@@ -391,6 +402,8 @@ export function resolveJsErrorDebugMetadata(
     explicitFile?: string;
     explicitLine?: number;
     explicitColumn?: number;
+    /** Top-level location already chosen from the stack; metadata must match it. */
+    primaryLocation?: Readonly<{ sourceUrl: string; line: number; column: number }>;
   }> = {},
 ): Readonly<{
   bundlePath?: string;
@@ -433,10 +446,22 @@ export function resolveJsErrorDebugMetadata(
     );
   }
 
+  // Top-level fields all describe one frame. Other frames keep their own ids.
+  const location = options.primaryLocation;
   const primaryFrame =
-    parsedFrames.find((frame) => frame.debugId) ?? parsedFrames[0];
-  const bundlePath = explicitBundlePath ?? primaryFrame?.bundlePath;
-  const debugId = explicitDebugId ?? primaryFrame?.debugId;
+    (location &&
+      parsedFrames.find(
+        (frame) =>
+          frame.file === location.sourceUrl &&
+          frame.line === location.line &&
+          frame.column === location.column,
+      )) ||
+    parsedFrames[0];
+  const hasExplicitSource = Boolean(explicitFile || explicitBundlePath);
+  const bundlePath = hasExplicitSource
+    ? explicitBundlePath
+    : primaryFrame?.bundlePath;
+  const debugId = hasExplicitSource ? explicitDebugId : primaryFrame?.debugId;
 
   return Object.freeze({
     ...(bundlePath ? { bundlePath } : {}),

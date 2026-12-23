@@ -1,4 +1,5 @@
 import {
+  boundedText,
   normalizeErrorValue,
   resolveJsErrorDebugMetadata,
   safeSerializeUnknown,
@@ -107,6 +108,7 @@ export function createErrorData(
   );
   const debugMetadata = resolveJsErrorDebugMetadata(normalized.stack, {
     ...(baseUrl ? { baseUrl } : {}),
+    ...(inferredLocation ? { primaryLocation: inferredLocation } : {}),
     ...(explicitSource?.file ? { explicitFile: explicitSource.file } : {}),
     ...(explicitSource?.line !== undefined
       ? { explicitLine: explicitSource.line }
@@ -134,6 +136,8 @@ export function createErrorData(
 export function installErrorCollector(options: Readonly<{
   emit: (candidate: EventCandidate) => void;
   onConsoleWarn?: (message: string) => void;
+  /** Skips formatting entirely when nothing would be collected. */
+  shouldCaptureConsole?: () => boolean;
   pageUrl: () => string | undefined;
 }>): () => void {
   const candidate = (name: string, data: JsonObject): EventCandidate => {
@@ -215,6 +219,57 @@ export function installErrorCollector(options: Readonly<{
   window.addEventListener("unhandledrejection", onRejection);
   window.addEventListener("error", onResource, true);
 
+  // Kept out of the wrappers: a return inside their finally blocks would
+  // swallow the host's return value or exception.
+  const observeConsoleError = (args: unknown[]): void => {
+    try {
+      if (options.shouldCaptureConsole?.() === false) return;
+      const message = boundedText(
+        args
+          .map((entry) =>
+            entry instanceof Error
+              ? entry.message
+              : safeSerializeUnknown(entry),
+          )
+          .join(" "),
+        2_000,
+      );
+      const firstError = args.find((entry): entry is Error => entry instanceof Error);
+      if (firstError) {
+        const errorData = createErrorData(firstError, "error");
+        options.emit(
+          candidate("console", {
+            ...errorData,
+            severity: "error",
+            message: message || String(errorData.message ?? ""),
+          }),
+        );
+      } else {
+        options.emit(candidate("console", { severity: "error", message }));
+      }
+    } catch {
+      // Telemetry formatting must not replace a host console exception.
+    }
+  };
+  const observeConsoleWarn = (args: unknown[]): void => {
+    try {
+      if (options.shouldCaptureConsole?.() === false) return;
+      const message = boundedText(
+        args
+          .map((entry) =>
+            entry instanceof Error
+              ? entry.message
+              : safeSerializeUnknown(entry),
+          )
+          .join(" "),
+        300,
+      );
+      if (message) options.onConsoleWarn?.(message);
+    } catch {
+      // Console warn breadcrumb capture must remain isolated.
+    }
+  };
+
   const original = console.error;
   const patched: typeof console.error = function (
     this: Console,
@@ -223,29 +278,7 @@ export function installErrorCollector(options: Readonly<{
     try {
       return Reflect.apply(original, this, args);
     } finally {
-      try {
-        const message = args
-          .map((entry) =>
-            entry instanceof Error ? entry.message : safeSerializeUnknown(entry),
-          )
-          .join(" ")
-          .slice(0, 2_000);
-        const firstError = args.find((entry): entry is Error => entry instanceof Error);
-        if (firstError) {
-          const errorData = createErrorData(firstError, "error");
-          options.emit(
-            candidate("console", {
-              ...errorData,
-              severity: "error",
-              message: message || String(errorData.message ?? ""),
-            }),
-          );
-        } else {
-          options.emit(candidate("console", { severity: "error", message }));
-        }
-      } catch {
-        // Telemetry formatting must not replace a host console exception.
-      }
+      observeConsoleError(args);
     }
   };
   console.error = patched;
@@ -257,17 +290,7 @@ export function installErrorCollector(options: Readonly<{
       try {
         return Reflect.apply(originalWarn, this, args);
       } finally {
-        try {
-          const message = args
-            .map((entry) =>
-              entry instanceof Error ? entry.message : safeSerializeUnknown(entry),
-            )
-            .join(" ")
-            .slice(0, 300);
-          if (message) options.onConsoleWarn?.(message);
-        } catch {
-          // Console warn breadcrumb capture must remain isolated.
-        }
+        observeConsoleWarn(args);
       }
     };
     console.warn = patchedWarn;

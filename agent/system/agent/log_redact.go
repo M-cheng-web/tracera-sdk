@@ -14,15 +14,60 @@ const (
 	maxLogKeywordBytes    = 128
 )
 
+// Names whose value is a credential; prefixes such as JWT_ or DB_ are covered as well.
+const secretKeyNames = `(?:api[-_]?key|access[-_]?key(?:[-_]?id)?|secret(?:[-_]?key)?|token|password|passwd|passphrase|["'_-]pass|pwd|private[-_]?key|credentials?|session[-_]?id)`
+
 var (
 	pemPrivateKeyPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
-	authHeaderPattern    = regexp.MustCompile(`(?i)\b(Authorization)\s*[:=]\s*(?:Bearer|Basic|Token|Digest)?\s*[^\s"',;}{]+(?:\s+[^\s"',;}{]+)?`)
+	pemBeginPattern      = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	pemEndPattern        = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	base64LinePattern    = regexp.MustCompile(`^(?:\d{4}-\d{2}-\d{2}T\S+\s+)?([A-Za-z0-9+/]{60,76}={0,2})$`)
+	digestHeaderPattern  = regexp.MustCompile(`(?i)\b(Authorization["'\\]*\s*[:=]\s*["'\\]*)Digest\s[^\r\n]*`)
+	authHeaderPattern    = regexp.MustCompile(`(?i)\b(Authorization["'\\]*\s*[:=]\s*["'\\]*)(?:Bearer|Basic|Token)?\s*[^\s"',;}{\\\[]+(?:\s+[^\s"',;}{\\]+)?`)
 	bearerTokenPattern   = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
-	cookieHeaderPattern  = regexp.MustCompile(`(?i)\b(Set-Cookie|Cookie)\s*[:=]\s*[^\r\n;]{4,}(?:;[^\r\n]*)?`)
-	dbUriSecretPattern   = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]{1,64}:)([^/\s@]{1,256})(@)`)
-	kvSecretPattern      = regexp.MustCompile(`(?i)("?(?:api[-_]?key|access[-_]?key|secret[-_]?key|client[-_]?secret|auth[-_]?token|refresh[-_]?token|access[-_]?token|token|password|passwd|pwd|private[-_]?key|session[-_]?id)"?\s*[:=]\s*["']?)([^\s"',;}{\]]{4,})(["']?)`)
-	knownTokenPattern    = regexp.MustCompile(`\b(?:trp_[A-Za-z0-9_-]{12,}|hk_[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
+	cookieArrayPattern   = regexp.MustCompile(`(?i)\b(Cookie["'\\]*\s*[:=]\s*)\[[^\]\r\n]*\]?`)
+	cookieJSONPattern    = regexp.MustCompile(`(?i)\b(Cookie["'\\]+\s*:\s*["'\\]+)[^"\r\n]+`)
+	cookieHeaderPattern  = regexp.MustCompile(`(?i)\b(Cookie\s*[:=]\s*)[^\s\[][^\r\n]{3,}`)
+	uriSecretPattern     = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@"']{0,64}:)([^\s"'<>]{1,256})@`)
+	uriPortPattern       = regexp.MustCompile(`^\d{1,5}[/?#]`)
+	dsnSecretPattern     = regexp.MustCompile(`([^\s:@/"'=]{1,64}:)[^\s"']{1,256}(@(?:tcp[46]?|udp|unix)\()`)
+	quotedSecretPattern  = regexp.MustCompile(`(?i)(` + secretKeyNames + `["'\\]*\s*[:=]\s*\\?")[^"\\]+`)
+	kvSecretPattern      = regexp.MustCompile(`(?i)(` + secretKeyNames + `["'\\]*\s*[:=]\s*["'\\]*)[^\s"',;}{\]\[\\][^\s"',;}{\]\\]{3,}`)
+	jwtPattern           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	knownTokenPattern    = regexp.MustCompile(`\b(?:trp_[A-Za-z0-9_-]{12,}|hk_[A-Za-z0-9_-]{12,}|sym_[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[a-z]-[A-Za-z0-9-]{10,}|A(?:KIA|SIA)[0-9A-Z]{16}|AIza[A-Za-z0-9_-]{35})`)
 )
+
+const (
+	redactedPrivateKey = "[REDACTED_PRIVATE_KEY]"
+	// An RSA-8192 key has about 100 lines; without an end marker logging must resume.
+	maxPrivateKeyLines = 128
+)
+
+// logRedactor sanitizes consecutive lines of one log, because a private key spans many of them.
+type logRedactor struct {
+	keyLinesLeft int
+}
+
+func (r *logRedactor) sanitizeLine(raw string) (string, bool) {
+	if r.keyLinesLeft > 0 {
+		r.keyLinesLeft--
+		if pemEndPattern.MatchString(raw) {
+			r.keyLinesLeft = 0
+		}
+		return redactedPrivateKey, false
+	}
+	if begin := pemBeginPattern.FindStringIndex(raw); begin != nil && !pemEndPattern.MatchString(raw[begin[1]:]) {
+		r.keyLinesLeft = maxPrivateKeyLines
+	}
+	return sanitizeLogLine(raw)
+}
+
+// isKeyBody recognizes a key line whose BEGIN marker lies before the part that was read.
+func isKeyBody(line string) bool {
+	match := base64LinePattern.FindStringSubmatch(line)
+	return match != nil && strings.ContainsAny(match[1], "ABCDEFGHIJKLMNOPQRSTUVWXYZ") &&
+		strings.ContainsAny(match[1], "ghijklmnopqrstuvwxyz") && strings.ContainsAny(match[1], "0123456789")
+}
 
 // sanitizeLogLine strips ANSI escapes, non-printable control characters, clamps
 // overly long single lines to 2 KiB without aborting log streaming, and redacts
@@ -40,26 +85,39 @@ func sanitizeLogLine(raw string) (string, bool) {
 		return r
 	}, line)
 
-	lineTruncated := false
-	if len(line) > maxSingleLogLineBytes {
-		line = truncateUTF8Bytes(line, maxSingleLogLineBytes)
-		lineTruncated = true
-	}
-
+	// Redact first: a credential cut in half no longer looks like one.
 	line = redactSecrets(line)
-	return line, lineTruncated
+	if len(line) > maxSingleLogLineBytes {
+		return truncateUTF8Bytes(line, maxSingleLogLineBytes), true
+	}
+	return line, false
 }
 
 func redactSecrets(text string) string {
 	if text == "" {
 		return text
 	}
-	text = pemPrivateKeyPattern.ReplaceAllString(text, "[REDACTED_PRIVATE_KEY]")
-	text = authHeaderPattern.ReplaceAllString(text, "$1: [REDACTED]")
+	if isKeyBody(text) {
+		return redactedPrivateKey
+	}
+	text = pemPrivateKeyPattern.ReplaceAllString(text, redactedPrivateKey)
+	text = digestHeaderPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	text = authHeaderPattern.ReplaceAllString(text, "${1}[REDACTED]")
 	text = bearerTokenPattern.ReplaceAllString(text, "Bearer [REDACTED]")
-	text = cookieHeaderPattern.ReplaceAllString(text, "$1: [REDACTED]")
-	text = dbUriSecretPattern.ReplaceAllString(text, "${1}[REDACTED]${3}")
-	text = kvSecretPattern.ReplaceAllString(text, "${1}[REDACTED]${3}")
+	text = cookieArrayPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	text = cookieJSONPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	text = cookieHeaderPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	text = dsnSecretPattern.ReplaceAllString(text, "${1}[REDACTED]${2}")
+	text = uriSecretPattern.ReplaceAllStringFunc(text, func(uri string) string {
+		parts := uriSecretPattern.FindStringSubmatch(uri)
+		if uriPortPattern.MatchString(parts[2]) {
+			return uri // host:port/path that merely contains an @
+		}
+		return parts[1] + "[REDACTED]@"
+	})
+	text = quotedSecretPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	text = kvSecretPattern.ReplaceAllString(text, "${1}[REDACTED]")
+	text = jwtPattern.ReplaceAllString(text, "[REDACTED_TOKEN]")
 	text = knownTokenPattern.ReplaceAllString(text, "[REDACTED_TOKEN]")
 	return text
 }

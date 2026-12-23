@@ -1,0 +1,37 @@
+{
+  "success": true,
+  "message": "",
+  "code": "SUCCESS",
+  "result": {
+    "schemaVersion": 2,
+    "collectionPolicy": {
+      "schemaVersion": 2,
+      "revision": 1,
+      "expiresAt": 1800003600000,
+      "basePerformanceEnabled": true,
+      "networkEnabled": true,
+      "errorEnabled": true,
+      "behaviorCustomEnabled": true,
+      "detailSessionSampleRate": 0,
+      "ignoredPageUrlPrefixes": [],
+      "ignoredHttpUrlPrefixes": []
+    },
+    "pluginControls": {},
+    "deliveryReceipt": {
+      "schemaVersion": 1,
+      "batchId": "batch-native-1",
+      "acceptedEventIds": [
+        "event-app-start"
+      ],
+      "duplicateEventIds": [
+        "event-app-start"
+      ],
+      "skippedUnsupportedEventIds": [
+        "event-screen-view"
+      ],
+      "rejectedInvalidEventIds": []
+    }
+  },
+  "timestamp": 1800000002000,
+  "requestId": "request-receipt-1"
+}

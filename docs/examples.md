@@ -39,7 +39,7 @@ pnpm --filter @tracera/example-vanilla dev
 
 示例默认上报到 `http://127.0.0.1:7010/api`。每个页面都允许临时修改 `serverUrl` 和接入密钥，并将该示例的修改保存在浏览器 `localStorage`；“恢复本地默认值”会回到下表配置。
 
-示例不覆盖批处理参数，因此会直接验证 SDK 正式默认规则：队列达到 10 条事件或 5 秒间隔到期时触发一次普通 Collect；手动 `flush` 只提前触发一次发送尝试，不引入重试或送达状态。
+示例不覆盖批处理参数，因此会直接验证 SDK 正式默认规则：队列达到 10 条事件或 5 秒间隔到期时触发一次普通 Collect；手动 `flush` 只提前触发发送，不提供送达状态；限流时的重试规则见[发送与重试](./operations.md#发送与重试)。
 
 ## Admin 应用映射
 
@@ -150,7 +150,7 @@ console.table(client.getDiagnostics().entries);
 stop();
 ```
 
-这些配方只改变 SDK 自己的数据面请求，不会修改宿主应用的 `fetch`、XHR 或 `uni.request`。普通 Collect 仍然只尝试发送一次，不读取接收结果、不重试也不持久化。
+这些配方只改变 SDK 自己的数据面请求，不会修改宿主应用的 `fetch`、XHR 或 `uni.request`。普通 Collect 不持久化，重试规则见[发送与重试](./operations.md#发送与重试)。
 
 ## 验证顺序
 

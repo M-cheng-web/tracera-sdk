@@ -71,6 +71,16 @@ export function createMiniAppTransport(
               resolve({});
               return;
             }
+            const status = response.statusCode;
+            // Gateway errors and empty or non-JSON bodies carry no control data.
+            if (
+              (status !== undefined && (status < 200 || status > 299)) ||
+              !response.data ||
+              typeof response.data !== "object"
+            ) {
+              resolve({});
+              return;
+            }
             const requestId = Object.entries(response.header ?? {}).find(
               ([name]) => name.toLowerCase() === "x-request-id",
             )?.[1];

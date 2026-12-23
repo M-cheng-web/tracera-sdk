@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,8 @@ const (
 	dockerEventsMinBackoff    = 2 * time.Second
 	dockerEventsMaxBackoff    = 60 * time.Second
 	dockerCrashInspectTimeout = 8 * time.Second
+	// Docker replays at most 256 buffered events after a reconnect.
+	crashJobQueueLen = 256
 )
 
 type containerCrashQueue struct {
@@ -164,6 +167,20 @@ type dockerEventMessage struct {
 	} `json:"Actor"`
 }
 
+func (ev dockerEventMessage) unixNano() int64 {
+	if ev.TimeNs > 0 {
+		return ev.TimeNs
+	}
+	return ev.Time * int64(time.Second)
+}
+
+// exitCode is the code of this very exit. The container state no longer has it once a
+// restart policy has started the container again.
+func (ev dockerEventMessage) exitCode() (int64, bool) {
+	code, err := strconv.ParseInt(strings.TrimSpace(ev.Actor.Attributes["exitCode"]), 10, 64)
+	return code, err == nil
+}
+
 type dockerCrashInspect struct {
 	ID           string `json:"Id"`
 	Name         string `json:"Name"`
@@ -203,12 +220,14 @@ func (dm *dockerManager) startCrashWatcher() {
 
 func (dm *dockerManager) runCrashWatcherLoop(ctx context.Context) {
 	backoff := dockerEventsMinBackoff
+	var lastEventNs int64
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		startedAt := time.Now()
-		err := dm.watchDockerEventsOnce(ctx)
+		var err error
+		lastEventNs, err = dm.watchDockerEventsOnce(ctx, lastEventNs)
 		if ctx.Err() != nil {
 			return
 		}
@@ -230,22 +249,33 @@ func (dm *dockerManager) runCrashWatcherLoop(ctx context.Context) {
 	}
 }
 
-func (dm *dockerManager) watchDockerEventsOnce(ctx context.Context) error {
+// watchDockerEventsOnce follows one event stream. A non-zero resumeNs replays what happened
+// after it, so crashes during a disconnect are not lost. It returns the next resume point.
+func (dm *dockerManager) watchDockerEventsOnce(ctx context.Context, resumeNs int64) (int64, error) {
+	lastEventNs := resumeNs
 	filtersJSON := `{"type":["container"],"event":["die","oom"]}`
 	query := url.Values{"filters": []string{filtersJSON}}
+	if resumeNs > 0 {
+		query.Set("since", fmt.Sprintf("%d.%09d", resumeNs/int64(time.Second), resumeNs%int64(time.Second)))
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dm.apiURL("/events", query), nil)
 	if err != nil {
-		return err
+		return lastEventNs, err
 	}
+	connectedAt := time.Now()
 	resp, err := dm.eventsClient.Do(req)
 	if err != nil {
-		return err
+		return lastEventNs, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("docker events returned %s", resp.Status)
+		return lastEventNs, fmt.Errorf("docker events returned %s", resp.Status)
 	}
+	if lastEventNs == 0 {
+		lastEventNs = connectedAt.UnixNano()
+	}
+	dropped := 0
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
@@ -253,7 +283,7 @@ func (dm *dockerManager) watchDockerEventsOnce(ctx context.Context) error {
 	// Bounded 2-worker pool for slow inspect/log-tail work so a burst of container
 	// deaths never blocks the /events scanner loop. `oom` events are recorded inline
 	// to preserve ordering ahead of the subsequent `die` event.
-	jobs := make(chan dockerEventMessage, 16)
+	jobs := make(chan dockerEventMessage, crashJobQueueLen)
 	var wg sync.WaitGroup
 	const workerCount = 2
 	for i := 0; i < workerCount; i++ {
@@ -279,6 +309,12 @@ func (dm *dockerManager) watchDockerEventsOnce(ctx context.Context) error {
 		if err := json.Unmarshal([]byte(line), &ev); err != nil {
 			continue
 		}
+		if eventNs := ev.unixNano(); eventNs > 0 {
+			if resumeNs > 0 && eventNs <= resumeNs {
+				continue // already handled before the reconnect
+			}
+			lastEventNs = max(lastEventNs, eventNs)
+		}
 		if ev.Type == "container" && strings.EqualFold(strings.TrimSpace(ev.Action), "oom") {
 			dm.handleDockerCrashEvent(ctx, ev)
 			continue
@@ -286,12 +322,13 @@ func (dm *dockerManager) watchDockerEventsOnce(ctx context.Context) error {
 		select {
 		case jobs <- ev:
 		case <-ctx.Done():
-			return ctx.Err()
+			return lastEventNs, ctx.Err()
 		default:
-			slog.Debug("Docker crash event worker queue full, dropping event", "container", ev.Actor.ID)
+			dropped++
+			slog.Warn("Docker crash event worker queue full, dropping event", "container", ev.Actor.ID, "dropped", dropped)
 		}
 	}
-	return scanner.Err()
+	return lastEventNs, scanner.Err()
 }
 
 func (dm *dockerManager) handleDockerCrashEvent(parentCtx context.Context, ev dockerEventMessage) {
@@ -318,13 +355,25 @@ func (dm *dockerManager) handleDockerCrashEvent(parentCtx context.Context, ev do
 	defer cancel()
 
 	inspected, err := dm.inspectContainerForCrash(ctx, ev.Actor.ID)
+	eventExitCode, hasEventExitCode := ev.exitCode()
 	if err != nil {
-		slog.Debug("Skip crash capture: container inspect failed", "container", ev.Actor.ID, "err", err)
-		return
+		if !hasEventExitCode {
+			slog.Debug("Skip crash capture: container inspect failed", "container", ev.Actor.ID, "err", err)
+			return
+		}
+		// For example an auto-removed container: the event alone still proves the crash.
+		inspected = &dockerCrashInspect{}
+	}
+	fullID := inspected.ID
+	if fullID == "" {
+		fullID = ev.Actor.ID
 	}
 
 	oomKilled := inspected.State.OOMKilled || queue.ConsumeRecentOOM(ev.Actor.ID, now)
 	exitCode := inspected.State.ExitCode
+	if hasEventExitCode {
+		exitCode = eventExitCode
+	}
 	// Ignore clean normal exits (ExitCode == 0 and not OOMKilled).
 	if !oomKilled && exitCode == 0 {
 		return
@@ -337,7 +386,7 @@ func (dm *dockerManager) handleDockerCrashEvent(parentCtx context.Context, ev do
 	}
 
 	logResult, logErr := dm.getLogsWithOptions(ctx, ContainerLogQueryOptions{
-		ContainerID:  inspected.ID,
+		ContainerID:  fullID,
 		UntilUnixSec: untilSec,
 		MaxLines:     crashLogTailLines,
 		MaxBytes:     crashLogTailMaxBytes,
@@ -349,10 +398,6 @@ func (dm *dockerManager) handleDockerCrashEvent(parentCtx context.Context, ev do
 		truncated = logResult.Truncated
 	}
 
-	fullID := inspected.ID
-	if fullID == "" {
-		fullID = ev.Actor.ID
-	}
 	name := strings.TrimPrefix(strings.TrimSpace(inspected.Name), "/")
 	if name == "" {
 		name = strings.TrimSpace(ev.Actor.Attributes["name"])
@@ -414,7 +459,11 @@ func parseDockerFinishedAtMs(finishedAt string, ev dockerEventMessage) int64 {
 	trimmed := strings.TrimSpace(finishedAt)
 	if trimmed != "" && !strings.HasPrefix(trimmed, "0001-01-01") {
 		if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil && t.UnixMilli() > 0 {
-			return t.UnixMilli()
+			// A state far from the event already describes a later exit of the same container.
+			eventNs := ev.unixNano()
+			if eventNs == 0 || t.Sub(time.Unix(0, eventNs)).Abs() <= 5*time.Second {
+				return t.UnixMilli()
+			}
 		}
 	}
 	if ev.TimeNs > 0 {

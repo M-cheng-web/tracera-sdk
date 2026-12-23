@@ -6,6 +6,7 @@
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "miniprogram": "miniprogram_dist",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -13,7 +14,7 @@
       "require": "./dist/index.cjs"
     }
   },
-  "files": ["dist", "README.md", "LICENSE", "NOTICE"],
+  "files": ["dist", "miniprogram_dist", "README.md", "LICENSE", "NOTICE"],
   "sideEffects": false,
   "license": "Apache-2.0",
   "repository": {
@@ -23,8 +24,8 @@
   },
   "publishConfig": { "access": "public", "provenance": true },
   "scripts": {
-    "clean": "rimraf dist",
-    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean",
+    "clean": "rimraf dist miniprogram_dist",
+    "build": "tsup src/index.ts --format esm,cjs --dts --sourcemap --clean && node ../../scripts/miniprogram-dist.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prepack": "node ../../scripts/package-metadata.mjs prepare .",
     "postpack": "node ../../scripts/package-metadata.mjs clean ."

@@ -4,6 +4,18 @@
 
 ## 未发布
 
+### 审计修复（影响接入或升级的变更）
+
+- **协议**：`deliveryReceipt` 独立生效，`collectionPolicy` 或 `pluginControls` 非法时只记录诊断，不再作废整包回执；相应地，`parseCollectControlEnvelope` 返回的 `collectionPolicy` 可能为 `null`（TypeScript、Kotlin、Swift 一致）。无 `errorName` 的控制台错误只要带有 `frames` 或 `causes`，就按统一规则校验，非法时只拒绝该事件。结构化 JSON 上限（深度 8、4,096 个 Key、数组 256 项）写入 `TRACERA_PROTOCOL_LIMITS` 与 `protocol/limits.json`，数值未变。
+- **原生隐私**：iOS 与 Android 的 `optOut()` 立即停止上传，并删除本机全部未上报数据，包括崩溃记录；`initialOptOut` 启动只暂停，不删除。
+- **Android**：`REASON_LOW_MEMORY` 不再上报为 `native_crash`，不计入崩溃率。
+- **录屏**：遮蔽与屏蔽选择器取默认标记、本地选项与远程策略的并集。文档中的标记更正为 `data-tracera-mask` 与 `data-tracera-block`；此前文档写的 `rr-ignore` 不能遮蔽已显示的内容，请检查现有页面。
+- **小程序与 UniApp**：npm 包可直接被微信开发者工具构建；前后台与页面生命周期自动采集的行为见[框架接入](docs/frameworks.md)。
+- **命令行工具**：符号上传、发版检查与 MCP 配置在输入不完整或校验失败时返回非零退出码，不再报告成功。
+- **主机 Agent**：Windows 计划任务不再因 stderr 输出而中止；安装失败时恢复旧版本；单个请求参数错误返回 `INVALID_REQUEST`，不再断开连接；容器日志脱敏覆盖更多凭据格式。Windows 安装请使用 `-AccessKeyFile`，在当前会话中用管道传入密钥无法生效。
+- **服务端示例**：改用 `parseCollectRequestTolerant`、有上限的 gzip 解压与四态 `deliveryReceipt`。
+- **开发环境**：Node.js 要求收紧为 `>=22.22.2 <23`；新增 `pnpm test:tools`；构建、测试、示例与打包检查脚本可在 Windows 上运行，发版组装仍需 macOS 或 Linux。
+
 ### 公共协议（`@tracera/protocol`）
 
 - 建立严格、平台中立的 Collect V2 线协议、事件目录、复杂度限额与语言中立符合性 Fixture（`protocol/`）；`@tracera/protocol` 为完整受支持的 Node.js 服务端契约。
@@ -32,7 +44,7 @@
 
 ### 原生应用（`native/apple` / `native/android`）
 
-- `native/apple`（Swift Package / CocoaPods `Tracera`）：内置精简 MIT `KSCrash`（含 `PrivacyInfo.xcprivacy`、`NOTICE` 与 `LICENSE-APSL-2.0`）、纯 C 栈上静态缓冲 Hang 采栈、多因子 FOOM 判定与 SQLite WAL 持久 Outbox（严格四态 `deliveryReceipt` 驱动、Gzip 压缩与 `429 Retry-After` 退避）。
+- `native/apple`（Swift Package / CocoaPods `Tracera`）：内置精简 MIT `KSCrash`（含 `PrivacyInfo.xcprivacy`、`NOTICE` 与 `LICENSE-APSL-2.0`）、纯 C 栈上静态缓冲 Hang 采栈、SQLite WAL 持久 Outbox（严格四态 `deliveryReceipt` 驱动、Gzip 压缩与 `429 Retry-After` 退避）。
 - `native/android`（Maven `io.tracera:tracera-android`）：内置精简 MIT `xCrash`（Docker NDK r28 实编 4 ABI 16KB 页对齐 AAR，移除非信号安全 `dl_iterate_phdr()`）、Java/ANR 栈帧规范化、独立面包屑存储与 SQLite WAL 持久 Outbox。
 - 原生双端当前已完成源码、符合性测试、候选制品与脱仓消费者编译，模拟器/物理真机验收留待后续里程碑。
 

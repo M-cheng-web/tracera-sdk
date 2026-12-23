@@ -2,6 +2,7 @@ package io.tracera.sdk
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
@@ -38,12 +39,51 @@ internal class Outbox(private val directory: File) : Closeable {
     private var db: SQLiteDatabase? = null
 
     init {
+        // Storage that cannot be opened must not take the host down: a damaged database is set
+        // aside once, and if a fresh one cannot be opened either, nothing is queued.
+        synchronized(lock) {
+            runCatching(::openLocked).recoverCatching { error ->
+                if (!isCorruption(error)) throw error
+                runCatching { db?.close() }
+                db = null
+                quarantineLocked()
+                openLocked()
+            }.onFailure {
+                runCatching { db?.close() }
+                db = null
+                diagnostic("OUTBOX_UNAVAILABLE")
+            }
+        }
+    }
+
+    private fun openLocked() {
         directory.mkdirs()
         hardenDirectory(directory)
         directory.listFiles { file -> file.name.startsWith(".") && file.name.endsWith(".tmp") }.orEmpty().forEach(File::delete)
-        synchronized(lock) {
-            openDatabaseLocked()
+        openDatabaseLocked()
+    }
+
+    private fun isCorruption(error: Throwable): Boolean = error is SQLiteDatabaseCorruptException ||
+        error.message.orEmpty().lowercase().let { "not a database" in it || "malformed" in it }
+
+    private fun quarantineLocked() {
+        if (!databaseFile.isFile) return
+        listOf("", "-wal", "-shm").forEach { suffix ->
+            val source = File(databaseFile.path + suffix)
+            val target = File(directory, "quarantine.sqlite3$suffix")
+            target.delete()
+            if (source.exists() && !source.renameTo(target)) source.delete()
         }
+        diagnostic("OUTBOX_QUARANTINED")
+    }
+
+    /** Deletes every queued event, including a quarantined database. */
+    fun clear() = synchronized(lock) {
+        listOf("", "-wal", "-shm").forEach { File(directory, "quarantine.sqlite3$it").delete() }
+        if (db == null) return@synchronized
+        withTransactionLocked { it.delete(TABLE_ITEMS, null, null) }
+        // Deleted rows stay readable in the write-ahead log until it is truncated.
+        runCatching { requireDatabaseLocked().rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() } }
     }
 
     override fun close() = synchronized(lock) {
@@ -61,6 +101,7 @@ internal class Outbox(private val directory: File) : Closeable {
     }
 
     fun enqueue(event: TelemetryEvent, context: EventContext, critical: Boolean, now: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        if (db == null) return@synchronized false
         val item = OutboxItem(
             event = event,
             context = context,
@@ -82,6 +123,7 @@ internal class Outbox(private val directory: File) : Closeable {
     }
 
     fun due(limit: Int = 200, now: Long = System.currentTimeMillis()): List<OutboxItem> = synchronized(lock) {
+        if (db == null) return@synchronized emptyList()
         val capped = limit.coerceIn(1, 200)
         val handle = requireDatabaseLocked()
         withTransactionLocked { enforceLimitsLocked(it, now) }
@@ -121,7 +163,7 @@ internal class Outbox(private val directory: File) : Closeable {
     }
 
     fun acknowledge(eventIds: Set<String>) = synchronized(lock) {
-        if (eventIds.isEmpty()) return@synchronized
+        if (eventIds.isEmpty() || db == null) return@synchronized
         withTransactionLocked { handle ->
             eventIds.forEach { id ->
                 handle.delete(TABLE_ITEMS, "event_id = ?", arrayOf(id))
@@ -133,14 +175,16 @@ internal class Outbox(private val directory: File) : Closeable {
      * Defers delivery with exponential backoff on transient failures (network/DNS/timeout,
      * 429, 502/503/504, maintenance, 403 SUSPENDED) WITHOUT incrementing the deletion
      * attempt counter. Items stay in SQLite WAL until acknowledged or naturally expired.
+     * Events that failed together become due together, and never before [retryAfterMs].
      */
-    fun deferRetry(eventIds: Set<String>, now: Long = System.currentTimeMillis(), jitter: Double? = null) = synchronized(lock) {
-        if (eventIds.isEmpty()) return@synchronized
+    fun deferRetry(eventIds: Set<String>, now: Long = System.currentTimeMillis(), jitter: Double? = null, retryAfterMs: Long = 0) = synchronized(lock) {
+        if (eventIds.isEmpty() || db == null) return@synchronized
+        val boundedJitter = (jitter ?: Random.Default.nextDouble(-0.2, 0.2)).coerceIn(-0.2, 0.2)
         withTransactionLocked { handle ->
-            eventIds.forEach { eventId ->
-                val row = fetchRowLocked(handle, eventId) ?: return@forEach
+            val rows = eventIds.mapNotNull { id -> fetchRowLocked(handle, id)?.let { id to it } }
+            val backoffStep = rows.maxOfOrNull { it.second.second } ?: 0
+            rows.forEach { (eventId, row) ->
                 val item = row.first
-                val backoffStep = row.second
                 if (item.expiresAt <= now) {
                     diagnostic("OUTBOX_TERMINAL_EXPIRED")
                     handle.delete(TABLE_ITEMS, "event_id = ?", arrayOf(eventId))
@@ -149,8 +193,7 @@ internal class Outbox(private val directory: File) : Closeable {
                 val nextStep = min(backoffStep + 1, 10)
                 val exponent = min(max(0, nextStep - 1), 9)
                 val base = min(6 * 60 * 60 * 1_000L, 60_000L shl exponent)
-                val boundedJitter = (jitter ?: Random.Default.nextDouble(-0.2, 0.2)).coerceIn(-0.2, 0.2)
-                item.nextAttemptAt = now + max(1_000L, (base * (1 + boundedJitter)).toLong())
+                item.nextAttemptAt = now + max(retryAfterMs, max(1_000L, (base * (1 + boundedJitter)).toLong()))
                 val payload = encode(item)
                 val byteSize = payload.toByteArray(Charsets.UTF_8).size
                 upsertRowLocked(handle, item, payload, byteSize, sha256(payload), backoffStep = nextStep)
@@ -163,7 +206,8 @@ internal class Outbox(private val directory: File) : Closeable {
      * HTTP 400/422 or unvalidatable local batches). Deletes at MAX_ATTEMPTS or expiresAt.
      */
     fun markFailed(eventIds: Set<String>, now: Long = System.currentTimeMillis(), jitter: Double? = null) = synchronized(lock) {
-        if (eventIds.isEmpty()) return@synchronized
+        if (eventIds.isEmpty() || db == null) return@synchronized
+        val boundedJitter = (jitter ?: Random.Default.nextDouble(-0.2, 0.2)).coerceIn(-0.2, 0.2)
         withTransactionLocked { handle ->
             eventIds.forEach { eventId ->
                 val row = fetchRowLocked(handle, eventId) ?: return@forEach
@@ -175,7 +219,6 @@ internal class Outbox(private val directory: File) : Closeable {
                     handle.delete(TABLE_ITEMS, "event_id = ?", arrayOf(eventId))
                 } else {
                     val base = min(6 * 60 * 60 * 1_000L, 60_000L shl min(item.attempts - 1, 9))
-                    val boundedJitter = (jitter ?: Random.Default.nextDouble(-0.2, 0.2)).coerceIn(-0.2, 0.2)
                     item.nextAttemptAt = now + max(1_000L, (base * (1 + boundedJitter)).toLong())
                     val payload = encode(item)
                     val byteSize = payload.toByteArray(Charsets.UTF_8).size
@@ -186,6 +229,7 @@ internal class Outbox(private val directory: File) : Closeable {
     }
 
     fun count(now: Long = System.currentTimeMillis()): Int = synchronized(lock) {
+        if (db == null) return@synchronized 0
         val handle = requireDatabaseLocked()
         withTransactionLocked { enforceLimitsLocked(it, now) }
         handle.rawQuery("SELECT COUNT(*) FROM $TABLE_ITEMS", null).use { cursor ->
@@ -196,7 +240,9 @@ internal class Outbox(private val directory: File) : Closeable {
     fun diagnostics(): Map<String, Int> = synchronized(lock) { diagnosticCounts.toMap() }
 
     private fun openDatabaseLocked() {
-        val handle = SQLiteDatabase.openOrCreateDatabase(databaseFile, null)
+        // The platform's default handler silently deletes a corrupt file; report it instead.
+        val handle = SQLiteDatabase.openOrCreateDatabase(databaseFile.path, null) { throw SQLiteDatabaseCorruptException() }
+        db = handle
         runCatching { handle.enableWriteAheadLogging() }
         handle.rawQuery("PRAGMA journal_mode = WAL", null).use { it.moveToFirst() }
         handle.execSQL("PRAGMA synchronous = NORMAL")
@@ -224,7 +270,6 @@ internal class Outbox(private val directory: File) : Closeable {
             """.trimIndent(),
         )
         hardenDatabaseFiles()
-        db = handle
     }
 
     private fun hardenDatabaseFiles() {

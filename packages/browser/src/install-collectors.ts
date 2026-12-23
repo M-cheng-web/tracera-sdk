@@ -76,6 +76,9 @@ export type InstallCollectorsDeps = Readonly<{
   pauseViewVisibility: (at: number) => void;
   resumeViewVisibility: (at: number) => void;
   onPageHideReleaseErrors: () => void;
+  onPageRestored: () => void;
+  isDispatchingLocalEvent: () => boolean;
+  isErrorCollectionEnabled: () => boolean;
   preparePageEnd: (
     event: PageTransitionEvent,
   ) => Readonly<{
@@ -217,13 +220,17 @@ export function installBrowserCollectors(
             deps.enqueueError(candidate);
           },
           onConsoleWarn: (message) => {
-            if (deps.isOptedOut()) return;
             breadcrumbs.push({
               category: "console",
               level: "warning",
               message,
             });
           },
+          shouldCaptureConsole: () =>
+            deps.isActive() &&
+            !deps.isOptedOut() &&
+            !deps.isDispatchingLocalEvent() &&
+            deps.isErrorCollectionEnabled(),
           pageUrl: currentPageUrl,
         }),
       );
@@ -235,7 +242,8 @@ export function installBrowserCollectors(
         const target = event.target;
         if (!(target instanceof Element)) return;
         const tag = target.tagName.toLowerCase();
-        const id = target.id ? `#${target.id.slice(0, 60)}` : "";
+        const elementId = target.getAttribute("id");
+        const id = elementId ? `#${elementId.slice(0, 60)}` : "";
         const role = target.getAttribute("role")?.slice(0, 40) ?? "";
         const trackId =
           target.getAttribute("data-tracera-track-id")?.slice(0, 80) ?? "";
@@ -295,6 +303,11 @@ export function installBrowserCollectors(
     cleanups.push(() =>
       window.removeEventListener("pagehide", onPageHideReleaseErrors),
     );
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) deps.onPageRestored();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    cleanups.push(() => window.removeEventListener("pageshow", onPageShow));
     if (exposureCollector) {
       const settleExposure = () => {
         try {
@@ -365,7 +378,7 @@ export function installBrowserCollectors(
       () => {
         // Repeating plugin presence is piggybacked on real telemetry. The
         // interval must not turn Collect into a hidden control polling loop.
-        if (pipeline.size > 0) void pipeline.flush();
+        if (pipeline.size > 0 && !deps.isOptedOut()) void pipeline.flush();
       },
       options.batch.flushIntervalMs,
     );

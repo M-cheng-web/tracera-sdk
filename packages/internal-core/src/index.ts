@@ -1,5 +1,6 @@
 export const SDK_VERSION = "1.0.0";
 
+export * from "./bounded-error";
 export * from "./breadcrumbs";
 export * from "./event-labels";
 export * from "./collection-policy";

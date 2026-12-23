@@ -3,10 +3,12 @@
 package agent
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/M-cheng-web/tracera-sdk/agent/system/internal/common"
 	"github.com/M-cheng-web/tracera-sdk/agent/system/internal/entities/smart"
 )
@@ -124,4 +126,25 @@ func TestCheckFingerprintHandler(t *testing.T) {
 		err := handler.Handle(ctx)
 		assert.Error(t, err)
 	})
+}
+
+// A plain error makes OnMessage close the connection; bad arguments must only fail the request.
+func TestInvalidArgumentsFailTheRequestNotTheConnection(t *testing.T) {
+	encode := func(value any) cbor.RawMessage {
+		data, err := cbor.Marshal(value)
+		require.NoError(t, err)
+		return data
+	}
+	registry := NewHandlerRegistry()
+	for _, request := range []common.HubRequest[cbor.RawMessage]{
+		{Action: common.GetContainerLogs, Data: encode(common.ContainerLogsRequest{ContainerID: "abcdef012345", Keyword: strings.Repeat("错", 43)})},
+		{Action: common.GetContainerLogs, Data: encode(common.ContainerLogsRequest{ContainerID: "../etc"})},
+		{Action: common.GetContainerLogs, Data: encode(common.ContainerLogsRequest{ContainerID: "abcdef012345", SinceUnixSec: 2, UntilUnixSec: 1})},
+		{Action: common.GetContainerInfo, Data: encode(common.ContainerInfoRequest{ContainerID: "../etc"})},
+		{Action: common.GetSystemdInfo, Data: encode(common.SystemdInfoRequest{ServiceName: "../etc"})},
+		{Action: common.GetData, Data: encode(common.DataRequestOptions{})},
+	} {
+		err := registry.Handle(&HandlerContext{Agent: &Agent{}, Request: &request, HubVerified: true})
+		require.ErrorIs(t, err, errInvalidRequest)
+	}
 }

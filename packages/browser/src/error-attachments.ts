@@ -1,4 +1,5 @@
 import {
+  boundErrorCandidate,
   deepFreeze,
   matchesIgnoredErrorPattern,
   safeClone,
@@ -16,6 +17,8 @@ import type { ArtifactReferenceV2, JsonObject } from "@tracera/protocol";
 import type { ErrorAttachmentProvider } from "./types";
 
 const MAX_ATTACHMENT_PROVIDERS = 4;
+/** One budget covers capture, compression and every upload step. */
+const ATTACHMENT_BUDGET_MS = 5_000;
 const MAX_PENDING_ATTACHMENT_TASKS = 8;
 
 export type EnqueueErrorDeps = Readonly<{
@@ -36,7 +39,8 @@ export type EnqueueErrorDeps = Readonly<{
   uploadRecordScreen: (
     content: Uint8Array,
     context: RuntimeContextSnapshot,
-    contentType?: "application/json" | "application/gzip" | "application/x-ndjson",
+    contentType: "application/json" | "application/gzip" | "application/x-ndjson" | undefined,
+    signal: AbortSignal,
   ) => Promise<ArtifactReferenceV2 | null>;
 }>;
 
@@ -123,7 +127,7 @@ export class BrowserErrorAttachmentCoordinator {
       });
     }
     const crumbs = deps.breadcrumbs.snapshot();
-    const enrichedCandidate: EventCandidate =
+    const enrichedCandidate: EventCandidate = boundErrorCandidate(
       crumbs.length > 0 && candidate.data.breadcrumbs === undefined
         ? {
             ...candidate,
@@ -132,7 +136,8 @@ export class BrowserErrorAttachmentCoordinator {
               breadcrumbs: crumbs as unknown as JsonObject[],
             },
           }
-        : candidate;
+        : candidate,
+    );
     let prepared: PreparedEvent;
     try {
       deps.touch();
@@ -170,6 +175,8 @@ export class BrowserErrorAttachmentCoordinator {
     const enqueueOnce = (attachments?: readonly ArtifactReferenceV2[]) => {
       if (enqueued) return;
       enqueued = true;
+      // Consent may have been withdrawn while the attachment was uploading.
+      if (deps.isOptedOut()) return;
       const result = deps.pipeline.enqueueTransformed(
         prepared,
         transformed.event!,
@@ -184,8 +191,10 @@ export class BrowserErrorAttachmentCoordinator {
         deps.pipeline.enqueueTransformed(prepared, transformed.event!);
       }
     };
+    const uploads = new AbortController();
     const abortWait = () => {
       enqueueOnce();
+      uploads.abort();
     };
     this.#aborters.add(abortWait);
     const task: Promise<void> = Promise.all(
@@ -200,10 +209,11 @@ export class BrowserErrorAttachmentCoordinator {
                     content,
                     prepared.context,
                     contentType,
+                    uploads.signal,
                   ),
               }),
             ),
-          1_500,
+          ATTACHMENT_BUDGET_MS,
         ).catch(() => null),
       ),
     )
@@ -218,6 +228,8 @@ export class BrowserErrorAttachmentCoordinator {
         enqueueOnce();
       })
       .finally(() => {
+        // The event is queued; an unfinished upload could only become orphaned.
+        uploads.abort();
         this.#aborters.delete(abortWait);
         this.#tasks.delete(task);
       });

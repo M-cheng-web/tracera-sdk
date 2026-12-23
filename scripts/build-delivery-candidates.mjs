@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { agentInstallCommands } from "./agent/install-reference.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const version = fs.readFileSync(path.join(root, "VERSION"), "utf8").trim();
@@ -441,8 +442,8 @@ function applicationTargetReference(target) {
       "  appVersion: \"1.0.0\",",
       "  integrations: { pageView: false, http: true, errors: true, performance: { navigation: true, webVitals: true, resource: false } },",
       "  hooks: {",
-      "    resolvePageIdentity: ({ pathname }) => ({ key: pathname, name: pathname }),",
-      "    checkRequest: (ctx) => ({ outcome: ctx.defaultOutcome }),",
+      "    resolvePageIdentity: ({ route }) => (route ? { key: route } : undefined),",
+      "    checkRequest: ({ status }) => ({ outcome: status !== null && status < 400 ? \"success\" : \"failure\" }),",
       "  },",
       "});",
       "// 常用方法：track(name, data?, opts?) / reportError(err, opts?) / reportMetric(name, value, opts?)",
@@ -799,77 +800,19 @@ function applicationTargetReference(target) {
 }
 
 function agentTargetReference(target, artifactFile) {
-  const isWindows = target.startsWith("windows-");
-  const isDarwin = target.startsWith("darwin-");
-  const installCommands = isWindows
-    ? [
-        "```powershell",
-        `Expand-Archive -Path .\\${artifactFile} -DestinationPath .\\tracera-agent-pkg -Force`,
-        "# 首次安装（Enrollment Key 通过 0600 凭据文件或标准输入传入，严禁命令行明文参数）：",
-        "$env:TRACERA_ENROLLMENT_KEY | .\\tracera-agent-pkg\\windows-lifecycle.ps1 install `",
-        "  -ServerUrl \"https://tracera.example.com\" `",
-        "  -AccessKeyStdin",
-        "# 若自部署于私网/回环且需明文 HTTP（仅限私网 CIDR）：追加 -AllowInsecureHttp",
-        "# 若使用企业私有 CA：追加 -CaCert \"C:\\ProgramData\\tracera-agent\\ca.pem\"",
-        "# 升级（自动复用已有 profile.json 与身份，无需重新输入 Key）：",
-        ".\\tracera-agent-pkg\\windows-lifecycle.ps1 upgrade",
-        "# 状态检查与卸载（普通卸载保留身份目录，显式加 -Purge 才清理）：",
-        ".\\tracera-agent-pkg\\windows-lifecycle.ps1 status",
-        ".\\tracera-agent-pkg\\windows-lifecycle.ps1 uninstall",
-        "```",
-      ].join("\n")
-    : isDarwin
-      ? [
-          "```bash",
-          `tar -xzf ${artifactFile}`,
-          "# 首次安装（Enrollment Key 通过 stdin 或 0600 凭据文件传入，严禁命令行参数）：",
-          "printf '%s\\n' \"$TRACERA_ENROLLMENT_KEY\" | sudo ./darwin-lifecycle.sh install \\",
-          "  --server-url https://tracera.example.com \\",
-          "  --access-key-stdin",
-          "# 私有 CA / 显式代理 / 私网明文例外（按需追加）：",
-          "#   --ca-cert /etc/tracera-agent/ca.pem",
-          "#   --proxy-url http://10.0.0.2:3128",
-          "#   --allow-insecure-http   # 仅限私网/回环地址",
-          "# 升级（自动复用已有 profile.json 与本机指纹身份，无需重新输入 Key）：",
-          "sudo ./darwin-lifecycle.sh upgrade",
-          "# 校验与卸载（普通卸载保留身份目录，显式 --purge 才清理）：",
-          "sudo ./darwin-lifecycle.sh status",
-          "sudo ./darwin-lifecycle.sh uninstall",
-          "```",
-        ].join("\n")
-      : [
-          "```bash",
-          `tar -xzf ${artifactFile}`,
-          "# 首次安装（Enrollment Key 通过 stdin 或 0600 凭据文件传入，严禁命令行参数）：",
-          "printf '%s\\n' \"$TRACERA_ENROLLMENT_KEY\" | sudo ./install.sh \\",
-          "  --server-url https://tracera.example.com \\",
-          "  --access-key-stdin",
-          "# 或使用 0600 凭据文件：sudo ./install.sh --server-url https://tracera.example.com --access-key-file /root/.tracera-enroll.key",
-          "# 私有 CA / 显式代理 / 私网明文例外（按需追加）：",
-          "#   --ca-cert /etc/tracera-agent/ca.pem",
-          "#   --proxy-url http://10.0.0.2:3128",
-          "#   --allow-insecure-http   # 仅限私网/回环地址",
-          "# 升级（自动复用已有 profile.json 与身份目录，无需重新输入 Key）：",
-          "sudo ./install.sh --upgrade",
-          "# 验证与卸载：",
-          "sudo ./verify-install.sh",
-          "sudo ./install.sh --uninstall",
-          "```",
-        ].join("\n");
-
   return [
     `## 离线自包含运维参考（${target}）`,
     "",
     "### 官方安装 / 升级 / 校验 / 卸载命令",
     "",
-    installCommands,
+    agentInstallCommands(target, artifactFile),
     "",
     "### 安全、网络与 TLS 核对清单",
     "",
     "- **协议与防劫持**：默认仅允许 `https://` 与 `wss://`，Bootstrap 阶段严禁任何 HTTP 3xx 重定向并严格绑定原始 Origin。",
     "- **私网明文规则（`--allow-insecure-http`）**：仅允许指向私网/回环网段（`127.0.0.0/8`、`::1`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`、`fe80::/10`）；启用后写入 `0600` `profile.json`（`allowInsecureHttp: true`）并在 WebSocket 建连附带 `X-Tracera-Allow-Insecure-Http: true`。",
     "- **共享 CA 与显式代理**：`--ca-cert` 同时注入 Bootstrap HTTP 客户端与 WebSocket Dialer；代理仅响应显式 `--proxy-url` 或 `TRACERA_AGENT_PROXY_URL`，不隐式读取系统 `HTTP_PROXY`/`ALL_PROXY`。",
-    "- **凭据隔离与无感升级**：仅允许 `--access-key-stdin` 或 `0600` `--access-key-file` 传入 Enrollment Key；升级流程自动复用现有 `profile.json`，避免重复录入密钥。",
+    "- **凭据隔离与无感升级**：仅允许 `--access-key-stdin` 或 `0600` `--access-key-file` 传入 Enrollment Key（Windows 使用受限 ACL 文件 `-AccessKeyFile`）；升级流程自动复用现有 `profile.json`，避免重复录入密钥。",
     "- **双向容错与容器 TLS**：收到未知服务端控制动作时返回结构化 `unsupported_action` 响应帧而不异常断开连接；远程 `https://` Docker 端点强制 TLS 校验。",
     "- **域隔离边界**：系统主机 Agent 独立于任何应用 SDK（Web/小程序/小游戏/iOS/Android），不与前端应用建立归属关系。",
   ].join("\n");

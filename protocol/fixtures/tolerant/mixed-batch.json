@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 2,
+  "meta": {
+    "sentAt": 1800000000000,
+    "sdkName": "tracera-web",
+    "sdkVersion": "1.0.0",
+    "runtimePlatform": "web",
+    "sessionId": "session-fixture",
+    "clientId": "client-fixture"
+  },
+  "events": [
+    {
+      "eventId": "event-valid",
+      "timestamp": 1800000000000,
+      "type": "custom",
+      "name": "checkout",
+      "data": {}
+    },
+    {
+      "eventId": "event-future",
+      "timestamp": 1800000000000,
+      "type": "interaction",
+      "name": "hologram_gesture",
+      "data": {
+        "kind": "swipe"
+      }
+    },
+    {
+      "eventId": "event-broken",
+      "timestamp": 1800000000000,
+      "type": "error",
+      "name": "handled",
+      "data": {
+        "severity": "loud"
+      }
+    }
+  ]
+}

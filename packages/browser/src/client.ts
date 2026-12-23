@@ -123,6 +123,7 @@ class BrowserClient implements TraceraClient {
       scope: this.#options.sessionScope,
       idleTimeoutMs: this.#options.idleTimeoutMs,
       optedOut: this.#optedOut,
+      initialUserId: this.#options.userId,
       getDetailSessionSampleRate: () => this.#policy.effective.detailSessionSampleRate,
     });
     this.#cleanups.push(
@@ -137,6 +138,7 @@ class BrowserClient implements TraceraClient {
           this.#errorRateLimiter.reset();
           this.#rotateSession();
         },
+        hasUser: () => this.#userId !== undefined,
       }),
     );
     this.#routes = resolveSdkRoutes(this.#options.serverUrl);
@@ -182,6 +184,11 @@ class BrowserClient implements TraceraClient {
           this.#unloading = true;
           this.#errorAttachments.releaseOnPageHide();
         },
+        onPageRestored: () => {
+          this.#unloading = false;
+        },
+        isDispatchingLocalEvent: () => this.#events.isDispatching,
+        isErrorCollectionEnabled: () => this.#policy.effective.errorEnabled,
         preparePageEnd: (event) =>
           this.#views.buildPageEnd(event.persisted ? "bfcache" : "pagehide", Date.now()),
         shouldSkipPageEndBeacon: () =>
@@ -263,13 +270,14 @@ class BrowserClient implements TraceraClient {
       touch: () => this.#touch(),
       warn: (code, msg) => this.#events.warn(code, msg),
       notifyCapture: (event, result) => this.#events.notifyCapture(event, result),
-      uploadRecordScreen: (content, context, contentType = "application/json") =>
+      uploadRecordScreen: (content, context, contentType = "application/json", signal) =>
         uploadRecordScreenArtifact({
           content,
           contentType,
           sessionId: context.meta.sessionId,
           fetch: this.#originalFetch,
           routes: this.#routes,
+          signal,
           accessKey: this.#options.accessKey,
           resolveRequestHeaders: this.#options.hooks.resolveRequestHeaders,
           diagnostic: (code, msg) => this.#events.warn(code, msg),
@@ -446,10 +454,14 @@ class BrowserClient implements TraceraClient {
     const parsed = parseSetUserInput(user);
     if (!parsed) return { status: "rejected", reason: "invalid_input" };
     const nextUserId = parsed.id ?? undefined;
-    if (classifyUserTransition(this.#userId, nextUserId).shouldRotateSession) {
+    if (
+      classifyUserTransition(this.#userId, nextUserId).shouldRotateSession ||
+      (nextUserId !== undefined && this.#session.belongsToOtherUser(nextUserId))
+    ) {
       this.#rotateSession(Date.now(), undefined, () => {
         this.#userId = nextUserId;
         this.#userName = parsed.name;
+        this.#session.setUser(nextUserId);
         this.#breadcrumbs.clear();
         this.#errorRateLimiter.reset();
       });
@@ -460,6 +472,7 @@ class BrowserClient implements TraceraClient {
     this.#contextRevision += 1;
     this.#userId = nextUserId;
     this.#userName = parsed.name;
+    if (nextUserId !== undefined) this.#session.setUser(nextUserId);
     return { status: "accepted" };
   }
 
@@ -472,6 +485,8 @@ class BrowserClient implements TraceraClient {
     this.#optedOut = true;
     this.#session.setOptedOut(true);
     this.#breadcrumbs.clear();
+    this.#pipeline.discard();
+    this.#errorAttachments.releaseOnPageHide();
     this.#notifyCollectionStateChange();
   }
 
@@ -484,6 +499,7 @@ class BrowserClient implements TraceraClient {
     this.#session.setOptedOut(false, Date.now());
     this.#contextRevision += 1;
     this.#notifyCollectionStateChange();
+    this.#views.reportUnrecordedView(this.#viewSessionDeps());
   }
 
   isOptedOut(): boolean {
@@ -536,7 +552,7 @@ class BrowserClient implements TraceraClient {
   }
 
   async flush(): Promise<void> {
-    if (this.#state === "destroyed") return;
+    if (this.#state === "destroyed" || this.#optedOut) return;
     await this.#errorAttachments.drain(5_500);
     await this.#pipeline.flush();
   }
@@ -607,7 +623,9 @@ class BrowserClient implements TraceraClient {
     // bounded, patch-free final delivery.
     if (activeClient === this) activeClient = null;
     await this.#errorAttachments.drain(Math.min(5_500, remaining()));
-    await this.#pipeline.flush({ budgetMs: remaining() }).catch(() => null);
+    if (!this.#optedOut) {
+      await this.#pipeline.flush({ budgetMs: remaining() }).catch(() => null);
+    }
     this.#pipeline.close();
     this.#state = "destroyed";
     this.#events.emit("status", { state: "destroyed" });

@@ -221,23 +221,26 @@ func (client *WebSocketClient) OnClose(conn *gws.Conn, err error) {
 	if err != nil {
 		slog.Warn("Connection closed", "err", strings.TrimPrefix(err.Error(), "gws: "))
 	}
-	if err != nil && (strings.Contains(err.Error(), "1013") || strings.Contains(err.Error(), "ACCESS_PAUSED")) {
-		select {
-		case client.agent.connectionManager.eventChan <- WebSocketAccessPaused:
-		default:
-		}
-		return
-	}
-	if err != nil && strings.Contains(err.Error(), "1008") {
-		select {
-		case client.agent.connectionManager.eventChan <- WebSocketAccessRejected:
-		default:
-		}
-		return
-	}
 	select {
-	case client.agent.connectionManager.eventChan <- WebSocketDisconnect:
+	case client.agent.connectionManager.eventChan <- closeEvent(err):
 	default:
+	}
+}
+
+// closeEvent classifies only real close frames. Network errors carry addresses whose
+// port digits must never be read as a close code.
+func closeEvent(err error) ConnectionEvent {
+	var closed *gws.CloseError
+	if !errors.As(err, &closed) {
+		return WebSocketDisconnect
+	}
+	switch {
+	case closed.Code == 1013 || strings.Contains(string(closed.Reason), "ACCESS_PAUSED"):
+		return WebSocketAccessPaused
+	case closed.Code == 1008:
+		return WebSocketAccessRejected
+	default:
+		return WebSocketDisconnect
 	}
 }
 

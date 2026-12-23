@@ -340,6 +340,43 @@ describe("PageSpy plugin", () => {
     cleanup?.();
   });
 
+  it("redacts boundary inputs instead of forwarding the original text", () => {
+    const processor = createDefaultPageSpyDataProcessor();
+    const redact = (value: unknown): string => {
+      const entry: Record<string, unknown> = { logs: [value] };
+      processor.console(entry);
+      return JSON.stringify(entry.logs);
+    };
+    let nested: unknown = { password: "leaked-value" };
+    for (let depth = 0; depth < 10; depth += 1) nested = { child: nested };
+    for (const sample of [
+      nested,
+      '  {"password":"leaked-value"}',
+      '{"user":"alice","password":"leaked-value","rest":[1,',
+      '{"password":"leaked-value',
+      'body {"accessToken": "leaked-value with spaces"} sent',
+      '{"body":"{\\"password\\":\\"leaked-value\\"}", oops',
+      "authorization: Basic leaked-value",
+    ]) {
+      expect(redact(sample)).not.toContain("leaked-value");
+      expect(redact(sample)).toContain("[REDACTED]");
+    }
+    expect(redact('{"user":"alice","password":"x","rest":[1,')).toContain("alice");
+    expect(redact("token refresh finished in 20 ms")).toContain("token refresh finished in 20 ms");
+
+    const entry: Record<string, unknown> = {
+      url: "https://user:leaked-value@app.test/cb?page=1#access_token=leaked-value&state=ok",
+    };
+    processor.network(entry);
+    expect(entry.url).toBe("https://app.test/cb?page=1#access_token=%5BREDACTED%5D&state=ok");
+    const rows: Record<string, unknown> = {
+      action: "get",
+      data: [{ id: 1, token: "leaked-value" }],
+    };
+    processor.database(rows);
+    expect(rows.data).toEqual([{ id: 1, token: "[REDACTED]" }]);
+  });
+
   it("handles 403 viewer-forbidden and SUSPENDED kicks cleanly without reconnect loops", async () => {
     const current = harness();
     const cleanup = pageSpyPlugin().setup(current.context);

@@ -10,7 +10,7 @@ description: 通过 Tracera 只读 Streamable HTTP MCP（POST /api/mcp）拉取�
 ## 1. MCP 连接与凭据边界
 
 1. 在 Tracera 控制台右上角「账号菜单 → MCP 访问令牌」生成个人访问令牌（`trp_...` 前缀，最长有效期 90 天，仅授予 `mcp:read` 只读权限）。
-2. 在 IDE / CLI MCP 配置中添加 Streamable HTTP 端点（示例）：
+2. 在 IDE / CLI MCP 配置中添加 Streamable HTTP 端点（示例；Cursor 请把 `${TRACERA_PAT}` 写成 `${env:TRACERA_PAT}`，Codex 使用 `node tools/tracera-cli.mjs mcp init --client codex` 输出的 TOML 片段）：
    ```json
    {
      "mcpServers": {

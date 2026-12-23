@@ -24,7 +24,7 @@ import type {
 import type {
   BeaconRequestV2,
   CollectRequestV2,
-  CollectResponseV2,
+  ParsedCollectResponseV2,
   TolerantCollectRequestV2,
   TolerantRejectedEventV2,
   TolerantSkippedEventV2,
@@ -575,13 +575,18 @@ function parseDeliveryReceipt(
   });
 }
 
+/**
+ * Delivery, collection policy and plugin control are independent facts. An
+ * invalid policy or control is reported to the caller but never voids the receipt.
+ */
 export function parseCollectControlEnvelope(
   value: unknown,
   responseRequestId?: string,
   subscribedPluginNames: readonly string[] = [],
 ): {
-  envelope: JsonSuccessEnvelope<CollectResponseV2>;
-  collectionPolicy: CollectionPolicyV2;
+  envelope: JsonSuccessEnvelope<ParsedCollectResponseV2>;
+  /** `null` when the response carried no valid policy; keep the previous one. */
+  collectionPolicy: CollectionPolicyV2 | null;
   pluginControls: Readonly<Record<string, JsonObject>>;
   invalidPluginControls: readonly string[];
   deliveryReceipt?: DeliveryReceiptV2;
@@ -594,9 +599,10 @@ export function parseCollectControlEnvelope(
   if (input.message !== "" || input.code !== "SUCCESS") {
     fail("$response", "is not a success envelope");
   }
-  if (responseRequestId !== undefined && input.requestId !== responseRequestId) {
-    fail("$response.requestId", "does not match x-request-id");
-  }
+  // A gateway may rewrite x-request-id. Receipts identify their own events, but
+  // policy and control must provably belong to this response.
+  const correlated =
+    responseRequestId === undefined || input.requestId === responseRequestId;
   const result = object(input.result, "$response.result");
   // Tolerant Reader: ignore additive optional fields from newer 1.x servers.
   exact(
@@ -611,25 +617,34 @@ export function parseCollectControlEnvelope(
     true,
   );
   if (result.schemaVersion !== 2) fail("$response.result.schemaVersion", "must equal 2");
-  const collectionPolicy = parseCollectionPolicy(
-    result.collectionPolicy,
-    "$response.result.collectionPolicy",
-  );
+  let collectionPolicy: CollectionPolicyV2 | null = null;
+  if (correlated) {
+    try {
+      collectionPolicy = parseCollectionPolicy(
+        result.collectionPolicy,
+        "$response.result.collectionPolicy",
+      );
+    } catch {
+      // Reported as null; the previous valid policy stays in effect.
+    }
+  }
   let plugins: ReturnType<typeof parsePluginMap> = {
     values: Object.freeze({}),
     invalid: Object.freeze(["*"]),
   };
   try {
-    plugins = parseSubscribedPluginControlMap(
-      result.pluginControls,
-      "$response.result.pluginControls",
-      subscribedPluginNames,
-    );
+    if (correlated) {
+      plugins = parseSubscribedPluginControlMap(
+        result.pluginControls,
+        "$response.result.pluginControls",
+        subscribedPluginNames,
+      );
+    }
   } catch {
     // Plugin controls are optional and fail closed. They never determine
     // whether the telemetry send attempt happened or was accepted.
   }
-  const parsedResult: CollectResponseV2 = Object.freeze({
+  const parsedResult: ParsedCollectResponseV2 = Object.freeze({
     schemaVersion: 2,
     collectionPolicy,
     pluginControls: plugins.values,
@@ -667,7 +682,7 @@ export function parseDurableCollectSuccessEnvelope(
   expectedEventIds: readonly string[],
   responseRequestId?: string,
 ): JsonSuccessEnvelope<
-  CollectResponseV2 & Readonly<{ deliveryReceipt: DeliveryReceiptV2 }>
+  ParsedCollectResponseV2 & Readonly<{ deliveryReceipt: DeliveryReceiptV2 }>
 > {
   const parsed = parseCollectControlEnvelope(value, responseRequestId);
   const result = object(
@@ -693,10 +708,30 @@ export function parseDurableCollectSuccessEnvelope(
 
 export function parseErrorEnvelope(value: unknown): JsonErrorEnvelope {
   const input = object(value, "$response");
-  parseEnvelopeBase(input, false);
+  parseEnvelopeBase(input, false, false, ["issues"]);
   const code = text(input.code, "$response.code", 100, ERROR_CODE);
   if (code === "SUCCESS") fail("$response.code", "must be an error code");
   if (input.result !== null) fail("$response.result", "must be null");
+  let issues: readonly { field: string; message: string }[] | undefined;
+  if (input.issues !== undefined) {
+    if (!Array.isArray(input.issues) || input.issues.length > 100) {
+      fail("$response.issues", "must be a bounded array");
+    }
+    issues = Object.freeze(
+      input.issues.map((entry, index) => {
+        const issue = object(entry, `$response.issues[${index}]`);
+        exact(issue, ["field", "message"], `$response.issues[${index}]`);
+        return Object.freeze({
+          field: text(issue.field, `$response.issues[${index}].field`, 200),
+          message: text(
+            issue.message,
+            `$response.issues[${index}].message`,
+            TRACERA_PROTOCOL_LIMITS.messageCharacters,
+          ),
+        });
+      }),
+    );
+  }
   return Object.freeze({
     success: false,
     message: text(
@@ -708,5 +743,6 @@ export function parseErrorEnvelope(value: unknown): JsonErrorEnvelope {
     result: null,
     timestamp: Number(input.timestamp),
     requestId: String(input.requestId),
+    ...(issues !== undefined ? { issues } : {}),
   });
 }

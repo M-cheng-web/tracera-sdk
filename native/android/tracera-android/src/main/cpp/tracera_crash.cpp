@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <link.h>
+#include <pthread.h>
 #include <sched.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -76,8 +77,18 @@ int handlers_installed = 0;
 volatile sig_atomic_t crash_recorded = 0;
 volatile sig_atomic_t handler_active = 0;
 volatile sig_atomic_t oldact_may_recover[NSIG] = {};
-LoadedImage loaded_images[kMaxImages];
-size_t loaded_image_count = 0;
+struct ImageTable {
+  LoadedImage images[kMaxImages];
+  size_t count;
+};
+// The signal handler reads the active table while a refresh fills the other one.
+ImageTable image_tables[2];
+int active_image_table = 0;
+pthread_mutex_t image_refresh_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+const ImageTable& active_images() {
+  return image_tables[__atomic_load_n(&active_image_table, __ATOMIC_ACQUIRE)];
+}
 char frozen_crash_report_id[kReportIdCapacity] = {};
 CrashRecord signal_record_buffer{};
 alignas(16) uint8_t isolated_dumper_stack[kChildStackSize];
@@ -201,6 +212,39 @@ bool read_elf_build_id_from_file(const char* path, char out_hex[kImageIdCapacity
   return found;
 }
 
+// Virtual address that the ELF file assigns to `file_offset` in its executable segment.
+// Linkers may place that segment at an address different from its file offset, so
+// "mapping start - mapping offset" is not the load bias.
+bool read_elf_executable_vaddr(const char* path, uint64_t file_offset, uint64_t* out_vaddr) {
+  if (path == nullptr || path[0] != '/' || out_vaddr == nullptr) return false;
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  bool found = false;
+  ElfW(Ehdr) ehdr{};
+  if (pread(fd, &ehdr, sizeof(ehdr), 0) == static_cast<ssize_t>(sizeof(ehdr)) &&
+      ehdr.e_ident[0] == ELFMAG0 && ehdr.e_ident[1] == ELFMAG1 &&
+      ehdr.e_ident[2] == ELFMAG2 && ehdr.e_ident[3] == ELFMAG3) {
+    const size_t phnum = std::min<size_t>(ehdr.e_phnum, 64);
+    for (size_t i = 0; i < phnum; i++) {
+      ElfW(Phdr) phdr{};
+      const off_t ph_off = static_cast<off_t>(ehdr.e_phoff + i * sizeof(ElfW(Phdr)));
+      if (pread(fd, &phdr, sizeof(phdr), ph_off) != static_cast<ssize_t>(sizeof(phdr))) break;
+      if (phdr.p_type != PT_LOAD || (phdr.p_flags & PF_X) == 0) continue;
+      const uint64_t segment_offset = static_cast<uint64_t>(phdr.p_offset);
+      // The mapping starts at the page boundary at or below the segment's own offset.
+      if (file_offset + 65536 <= segment_offset ||
+          file_offset >= segment_offset + static_cast<uint64_t>(phdr.p_filesz)) {
+        continue;
+      }
+      *out_vaddr = static_cast<uint64_t>(phdr.p_vaddr) - segment_offset + file_offset;
+      found = true;
+      break;
+    }
+  }
+  close(fd);
+  return found;
+}
+
 bool parse_hex_u64(const char*& p, uint64_t& out) {
   uint64_t val = 0;
   bool any = false;
@@ -267,7 +311,9 @@ void resolve_missing_frames_from_proc_maps(CrashRecord* record) {
 
     char build_id[kImageIdCapacity];
     if (!read_elf_build_id_from_file(p, build_id)) return;
-    const uint64_t base = start >= offset ? (start - offset) : start;
+    uint64_t vaddr = offset;
+    (void)read_elf_executable_vaddr(p, offset, &vaddr);
+    const uint64_t base = start >= vaddr ? (start - vaddr) : start;
     if (record->program_counter >= start && record->program_counter < end && record->image_id[0] == '\0') {
       record->canonical_program_counter = record->program_counter - base;
       copy_fixed(record->image_id, sizeof(record->image_id), build_id);
@@ -307,13 +353,14 @@ void resolve_missing_frames_from_proc_maps(CrashRecord* record) {
 
 struct ImageCollectPass {
   bool app_only;
+  ImageTable* table;
 };
 
 int collect_image(dl_phdr_info* info, size_t, void* data) {
-  if (loaded_image_count >= kMaxImages) return 1;
   const auto* pass = reinterpret_cast<const ImageCollectPass*>(data);
-  const bool app_img = is_app_image_path(info->dlpi_name);
-  if (pass != nullptr && pass->app_only != app_img) return 0;
+  ImageTable& table = *pass->table;
+  if (table.count >= kMaxImages) return 1;
+  if (pass->app_only != is_app_image_path(info->dlpi_name)) return 0;
 
   uintptr_t start = UINTPTR_MAX;
   uintptr_t end = 0;
@@ -345,7 +392,7 @@ int collect_image(dl_phdr_info* info, size_t, void* data) {
     }
   }
   if (start == UINTPTR_MAX || end <= start || build_id == nullptr || build_id_size == 0) return 0;
-  LoadedImage& image = loaded_images[loaded_image_count++];
+  LoadedImage& image = table.images[table.count++];
   image.start = start;
   image.end = end;
   image.load_bias = info->dlpi_addr;
@@ -360,21 +407,43 @@ int collect_image(dl_phdr_info* info, size_t, void* data) {
   return 0;
 }
 
-void prepare_images() {
-  // Called ONLY on normal JNI threads (never in signal handler / vfork dumper).
-  // Pass 1 collects App .so images first so /system/lib64/*.so never evict App libs.
-  if (loaded_image_count == 0) {
-    ImageCollectPass app_pass{true};
-    dl_iterate_phdr(collect_image, &app_pass);
-    ImageCollectPass sys_pass{false};
-    dl_iterate_phdr(collect_image, &sys_pass);
+bool same_images(const ImageTable& left, const ImageTable& right) {
+  if (left.count != right.count) return false;
+  for (size_t index = 0; index < left.count; index++) {
+    if (left.images[index].start != right.images[index].start ||
+        std::strcmp(left.images[index].build_id, right.images[index].build_id) != 0) {
+      return false;
+    }
   }
+  return true;
+}
+
+// Called ONLY on normal JNI threads (never in signal handler / vfork dumper).
+// Pass 1 collects App .so images first so /system/lib64/*.so never evict App libs.
+bool refresh_images() {
+  pthread_mutex_lock(&image_refresh_mutex);
+  const int active = __atomic_load_n(&active_image_table, __ATOMIC_ACQUIRE);
+  ImageTable& next = image_tables[1 - active];
+  next.count = 0;
+  ImageCollectPass app_pass{true, &next};
+  dl_iterate_phdr(collect_image, &app_pass);
+  ImageCollectPass sys_pass{false, &next};
+  dl_iterate_phdr(collect_image, &sys_pass);
+  const bool changed = !same_images(image_tables[active], next);
+  if (changed) __atomic_store_n(&active_image_table, 1 - active, __ATOMIC_RELEASE);
+  pthread_mutex_unlock(&image_refresh_mutex);
+  return changed;
+}
+
+void prepare_images() {
+  if (active_images().count == 0) (void)refresh_images();
 }
 
 const LoadedImage* image_for(uintptr_t address) {
-  for (size_t index = 0; index < loaded_image_count; index++) {
-    if (address >= loaded_images[index].start && address < loaded_images[index].end) {
-      return &loaded_images[index];
+  const ImageTable& table = active_images();
+  for (size_t index = 0; index < table.count; index++) {
+    if (address >= table.images[index].start && address < table.images[index].end) {
+      return &table.images[index];
     }
   }
   return nullptr;
@@ -478,7 +547,8 @@ void record_frame(CrashRecord& record, size_t slot, uint64_t address) {
   }
 }
 
-void populate_crash_record(CrashRecord& record, int signal_number, siginfo_t* info, void* context) {
+// Everything that can be recorded without touching the crashed thread's stack.
+void populate_crash_facts(CrashRecord& record, int signal_number, siginfo_t* info, void* context) {
   xcc_libc_support_memset(&record, 0, sizeof(record));
   record.version = kCrashRecordVersion;
   record.signal_number = signal_number;
@@ -496,10 +566,15 @@ void populate_crash_record(CrashRecord& record, int signal_number, siginfo_t* in
   record.process_id = static_cast<uint64_t>(getpid());
   record.occurred_at_ms = current_time_ms();
 
-  size_t frame_count = 0;
   if (record.program_counter != 0) {
-    record_frame(record, frame_count++, record.program_counter);
+    record_frame(record, 0, record.program_counter);
+    record.frame_count = 1;
   }
+}
+
+// Walks a stack that may be corrupt, so it can fault itself.
+void populate_crash_frames(CrashRecord& record, void* context) {
+  size_t frame_count = record.frame_count;
   uintptr_t unwound[kMaxFrames];
   const size_t unwound_count = xcc_unwind_clang_capture_pcs(
       reinterpret_cast<ucontext_t*>(context), unwound, kMaxFrames);
@@ -511,12 +586,12 @@ void populate_crash_record(CrashRecord& record, int signal_number, siginfo_t* in
   record.frame_count = static_cast<uint32_t>(frame_count);
 }
 
-int persist_record_to_fd(int fd, const CrashRecord* record) {
+int persist_record_to_fd(int fd, const CrashRecord* record, bool sync = true) {
   if (fd < 0 || record == nullptr) return -1;
   if (lseek(fd, 0, SEEK_SET) < 0) return -1;
   if (xcc_util_write(fd, reinterpret_cast<const char*>(record), sizeof(*record)) != 0) return -1;
   if (ftruncate(fd, static_cast<off_t>(sizeof(*record))) != 0) return -1;
-  (void)fsync(fd);
+  if (sync) (void)fsync(fd);
   return 0;
 }
 
@@ -605,7 +680,9 @@ void tracera_signal_handler(int signal_number, siginfo_t* info, void* context) {
       // Stage crash record first so a real fatal crash where oldact chains directly to debuggerd
       // and terminates the process is still durably preserved on disk.
       if (crash_fd >= 0 && crash_recorded == 0) {
-        populate_crash_record(signal_record_buffer, signal_number, info, context);
+        populate_crash_facts(signal_record_buffer, signal_number, info, context);
+        (void)persist_record_to_fd(crash_fd, &signal_record_buffer, false);
+        populate_crash_frames(signal_record_buffer, context);
         (void)persist_record_to_fd(crash_fd, &signal_record_buffer);
       }
 
@@ -652,7 +729,11 @@ void tracera_signal_handler(int signal_number, siginfo_t* info, void* context) {
   // Fatal signal path: record once via xCrash isolated dumper + async-signal-safe fallback
   reset_probe_state();
   if (crash_fd >= 0 && __atomic_exchange_n(&crash_recorded, 1, __ATOMIC_ACQ_REL) == 0) {
-    populate_crash_record(signal_record_buffer, signal_number, info, context);
+    // All signals are blocked here: if unwinding a damaged stack faults, the kernel ends the
+    // process at once, so the facts must already be on disk.
+    populate_crash_facts(signal_record_buffer, signal_number, info, context);
+    (void)persist_record_to_fd(crash_fd, &signal_record_buffer);
+    populate_crash_frames(signal_record_buffer, context);
     write_record_via_isolated_dumper(crash_fd, &signal_record_buffer);
   }
 
@@ -726,14 +807,20 @@ Java_io_tracera_sdk_NativeCrashIntegration_nativeUninstall(JNIEnv*, jclass) {
   uninstall_handlers();
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_io_tracera_sdk_NativeCrashIntegration_nativeRefreshImages(JNIEnv*, jclass) {
+  return refresh_images() ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_io_tracera_sdk_NativeCrashIntegration_nativeImageIds(JNIEnv* env, jclass) {
   prepare_images();
   jclass string_class = env->FindClass("java/lang/String");
-  const size_t count = std::min<size_t>(loaded_image_count, 64);
+  const ImageTable& table = active_images();
+  const size_t count = std::min<size_t>(table.count, 64);
   jobjectArray result = env->NewObjectArray(static_cast<jsize>(count), string_class, nullptr);
   for (size_t index = 0; index < count; index++) {
-    jstring value = env->NewStringUTF(loaded_images[index].build_id);
+    jstring value = env->NewStringUTF(table.images[index].build_id);
     env->SetObjectArrayElement(result, static_cast<jsize>(index), value);
     env->DeleteLocalRef(value);
   }
@@ -744,11 +831,13 @@ extern "C" JNIEXPORT jobjectArray JNICALL
 Java_io_tracera_sdk_NativeCrashIntegration_nativeBinaryImages(JNIEnv* env, jclass) {
   prepare_images();
   jclass string_class = env->FindClass("java/lang/String");
-  jobjectArray result = env->NewObjectArray(static_cast<jsize>(loaded_image_count), string_class, nullptr);
+  const ImageTable& table = active_images();
+  const size_t count = table.count;
+  jobjectArray result = env->NewObjectArray(static_cast<jsize>(count), string_class, nullptr);
   const char* abi = current_abi();
   char line[320];
-  for (size_t index = 0; index < loaded_image_count; index++) {
-    const LoadedImage& img = loaded_images[index];
+  for (size_t index = 0; index < count; index++) {
+    const LoadedImage& img = table.images[index];
     std::snprintf(
         line,
         sizeof(line),

@@ -8,6 +8,7 @@ import {
   TRACERA_PROTOCOL_LIMITS,
   TRACERA_PROTOCOL_SCHEMA_VERSION,
   parseCollectRequest,
+  parseCollectRequestTolerant,
   parseDurableCollectSuccessEnvelope,
 } from "./index";
 
@@ -56,6 +57,29 @@ describe("language-neutral protocol authority", () => {
     expect(catalog.capabilityProfiles).toEqual(TRACERA_EVENT_CAPABILITY_PROFILES);
   });
 
+  it("keeps the JSON limits of the native validators synchronized", () => {
+    const limits = TRACERA_PROTOCOL_LIMITS;
+    for (const path of [
+      "native/android/common/src/main/kotlin/io/tracera/protocol/ProtocolValidator.kt",
+      "native/apple/Sources/Tracera/Protocol.swift",
+    ]) {
+      const source = readFileSync(join(repositoryRoot, path), "utf8").replace(/(?<=\d)_(?=\d)/gu, "");
+      const values = (name: string) =>
+        [...source.matchAll(new RegExp(`\\b${name}(?:: Int)?(?: =|:) (\\d+)`, "gu"))].map((match) => Number(match[1]));
+      expect(values("maxDepth"), path).toEqual([limits.jsonDepth, limits.structuredJsonDepth]);
+      expect(values("maxKeys"), path).toEqual([limits.jsonKeys, limits.structuredJsonKeys]);
+      expect(values("maxArrayLength"), path).toEqual([limits.jsonArrayLength, limits.structuredJsonArrayLength]);
+      expect(values("maxStringCharacters"), path).toEqual([limits.jsonStringCharacters, limits.nativeStackCharacters]);
+    }
+  });
+
+  it("classifies a mixed batch event by event", () => {
+    const parsed = parseCollectRequestTolerant(json("protocol/fixtures/tolerant/mixed-batch.json"));
+    expect(parsed.events.map((event) => event.eventId)).toEqual(["event-valid"]);
+    expect(parsed.skippedUnsupportedEvents.map((event) => event.eventId)).toEqual(["event-future"]);
+    expect(parsed.rejectedInvalidEvents.map((event) => event.eventId)).toEqual(["event-broken"]);
+  });
+
   it("uses the shared durable receipt fixtures", () => {
     const validDirectory = join(
       repositoryRoot,
@@ -69,6 +93,15 @@ describe("language-neutral protocol authority", () => {
           ["event-app-start", "event-screen-view", "event-native-crash"],
         ),
       ).not.toThrow();
+    }
+    for (const name of ["missing-collection-policy.json", "policy-revision-zero.json"]) {
+      expect(
+        parseDurableCollectSuccessEnvelope(
+          json(`protocol/fixtures/receipt/valid/${name}`),
+          "batch-native-1",
+          ["event-app-start"],
+        ).result.collectionPolicy,
+      ).toBeNull();
     }
     const invalidDirectory = join(
       repositoryRoot,

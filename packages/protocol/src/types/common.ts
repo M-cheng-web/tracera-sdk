@@ -137,6 +137,8 @@ export type JsonSuccessEnvelope<T> = Readonly<{
   requestId: string;
 }>;
 
+export type ProtocolIssue = Readonly<{ field: string; message: string }>;
+
 export type JsonErrorEnvelope = Readonly<{
   success: false;
   message: string;
@@ -144,9 +146,8 @@ export type JsonErrorEnvelope = Readonly<{
   result: null;
   timestamp: number;
   requestId: string;
+  issues?: readonly ProtocolIssue[];
 }>;
-
-export type ProtocolIssue = Readonly<{ field: string; message: string }>;
 
 export type PortableHttpUrl = Readonly<{
   protocol: "http:" | "https:";

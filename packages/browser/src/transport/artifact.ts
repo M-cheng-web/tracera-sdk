@@ -28,6 +28,7 @@ export async function uploadRecordScreenArtifact(options: Readonly<{
   accessKey?: string | undefined;
   resolveRequestHeaders?: ResolveRequestHeaders | undefined;
   diagnostic?: ((code: string, message?: string) => void) | undefined;
+  signal?: AbortSignal | undefined;
 }>): Promise<ArtifactReferenceV2 | null> {
   if (
     options.content.byteLength < 1 ||
@@ -35,8 +36,14 @@ export async function uploadRecordScreenArtifact(options: Readonly<{
   ) {
     return null;
   }
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const { signal } = controller;
+  if (options.signal?.aborted) return null;
+  options.signal?.addEventListener("abort", abort, { once: true });
   try {
-    return await withTimeout(async (signal) => {
+    return await withTimeout(async (timeoutSignal) => {
+      timeoutSignal.addEventListener("abort", abort, { once: true });
       const artifactId = randomId("artifact");
       const sha256 = await sha256Hex(options.content);
       const ticketHeaders = resolveFinalRequestHeaders({
@@ -152,5 +159,7 @@ export async function uploadRecordScreenArtifact(options: Readonly<{
     }, 5_000);
   } catch {
     return null;
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
   }
 }

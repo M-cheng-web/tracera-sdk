@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeCandidateTarball } from "./deterministic-npm-tarball.mjs";
+import { pnpm } from "./pnpm.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const suiteVersion = (
@@ -38,18 +39,17 @@ function git(...args) {
 }
 
 try {
-  execFileSync("pnpm", ["build"], { cwd: root, stdio: "inherit" });
+  execFileSync(...pnpm("build"), { cwd: root, stdio: "inherit" });
   const packages = [];
   for (const directory of names) {
     execFileSync(
-      "pnpm",
-      [
+      ...pnpm(
         "--dir",
         path.join(root, "packages", directory),
         "pack",
         "--pack-destination",
         stage,
-      ],
+      ),
       { cwd: root, stdio: "pipe" },
     );
   }
@@ -69,7 +69,7 @@ try {
     const entries = execFileSync("tar", ["-tzf", tarball], {
       encoding: "utf8",
     })
-      .split("\n")
+      .split(/\r?\n/u)
       .filter(Boolean);
     const nativeBuildCache = entries.find((entry) =>
       /^package\/(?:android|ios)\/(?:build|\.gradle|\.cxx)(?:\/|$)/u.test(entry),

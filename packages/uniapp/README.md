@@ -10,8 +10,8 @@ Client 暴露与 Browser Core 相同的 `getContext()`、`getStatus()`、`on(...
 
 Tracera 集成保留 `serverUrl + accessKey` 默认值。Custom Server 必须显式设置 `authentication: "custom"`；它可以不提供 Key，并使用与 Browser 相同的最终请求 Header Hook 和不可变、有界 `requestExtensions`。UniApp 上报真实路由，绝不伪造 Browser URL 或声称支持 Browser Beacon。
 
-编译自 UniApp 的应用使用本包。运行时将实际目标映射为 `web`、`ios`、`android` 或 `wechat_miniapp`，并增加 `framework: "uniapp"`。不支持或无法识别的目标会导致初始化失败，而不是上报错误平台。
+编译自 UniApp 的应用使用本包。运行时将实际目标映射为 `web`、`ios`、`android` 或 `wechat_miniapp`，并增加 `framework: "uniapp"`。不支持或无法识别的目标会停用采集并记录 `UNI_PLATFORM_UNSUPPORTED` 诊断，既不向宿主抛错，也不上报错误平台。H5 发行构建需要在 `manifest.json` 中设置 `h5.optimization.treeShaking.enable=false`；否则 `uni` 是空对象，SDK 停用采集并记录 `UNI_RUNTIME_UNAVAILABLE`。
 
-`consumers/uniapp` 下的真实 DCloud Consumer 绑定 `onLaunch`、`onShow`、`onHide`、页面 load/show/hide/unload，并从同一源码构建 H5、微信小程序与原生 App 资源。
+`consumers/uniapp` 下的真实 DCloud Consumer 绑定 `onLaunch`、页面 load/show/hide/unload，并从同一源码构建 H5、微信小程序与原生 App 资源。
 
 安装、初始化、App/Page 生命周期和当前预览证据见[框架与运行时](../../docs/frameworks.md#uniapp)与[平台选择](../../docs/platforms.md)。

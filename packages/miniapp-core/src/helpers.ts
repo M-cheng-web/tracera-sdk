@@ -60,19 +60,53 @@ export function storedClientId(adapter: MiniAppAdapter): string {
   return clientId;
 }
 
+/** The base library prefixes the real error with its own category line. */
+const WECHAT_WRAPPER_LINE =
+  /^(?:MiniProgramError|SystemError(?:\s*\(.*\))?|\w*ScriptError)$/u;
+const ERROR_HEADER = /^([A-Za-z_$][\w$.]{0,199})\s*:\s*(.*)$/u;
+const STACK_FRAME = /^\s*at\s|:\d+:\d+\)?\s*$/u;
+
 export function parseWeChatErrorString(raw: string): Error {
-  const normalized = raw.replace(/\r\n/gu, "\n");
-  const lines = normalized.split("\n");
+  let lines = raw.replace(/\r\n/gu, "\n").split("\n");
+  if (lines.length > 1 && WECHAT_WRAPPER_LINE.test(lines[0]!.trim())) {
+    const frame = lines.findIndex((line, index) => index > 0 && STACK_FRAME.test(line));
+    const summary = lines.slice(1, frame === -1 ? undefined : frame);
+    const message = summary[0]?.trim() ?? "";
+    const header = summary.findIndex((line) => {
+      const match = ERROR_HEADER.exec(line.trim());
+      return (
+        match !== null &&
+        (/(?:Error|Exception)$/u.test(match[1]!) ||
+          (line !== summary[0] && match[2]!.trim() === message))
+      );
+    });
+    if (message) lines = lines.slice(1 + Math.max(0, header));
+  }
   const firstLine = lines[0]?.trim() || "MiniAppError";
-  const match = /^([A-Za-z_$][A-Za-z0-9_$]*Error)\s*:\s*(.*)$/u.exec(firstLine);
-  const error = new Error(match ? match[2] || firstLine : firstLine);
-  error.name = match?.[1] || "Error";
+  const match = ERROR_HEADER.exec(firstLine);
+  const named =
+    match !== null &&
+    (/(?:Error|Exception)$/u.test(match[1]!) || lines.length > 1 && STACK_FRAME.test(lines[1]!));
+  const error = new Error(named ? match[2] || firstLine : firstLine);
+  error.name = named ? match[1]! : "Error";
   if (lines.length > 1) {
-    error.stack = normalized;
+    error.stack = lines.join("\n");
   } else {
     delete error.stack;
   }
   return error;
+}
+
+/** Mini Games deliver `{ message, stack: "" }` with the whole stack inside message. */
+function hostErrorText(error: unknown): string | undefined {
+  if (typeof error === "string") return error;
+  if (!error || typeof error !== "object" || error instanceof Error) return undefined;
+  try {
+    const { message, stack } = error as { message?: unknown; stack?: unknown };
+    return typeof message === "string" && message && !stack ? message : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function buildMiniAppErrorData(
@@ -83,10 +117,10 @@ export function buildMiniAppErrorData(
     fingerprint?: readonly string[];
   }>,
 ): JsonObject {
-  const normalized =
-    options?.parseStringAsWeChat && typeof error === "string"
-      ? normalizeErrorValue(parseWeChatErrorString(error))
-      : normalizeErrorValue(error);
+  const hostText = options?.parseStringAsWeChat ? hostErrorText(error) : undefined;
+  const normalized = normalizeErrorValue(
+    hostText === undefined ? error : parseWeChatErrorString(hostText),
+  );
   const debugMetadata = resolveJsErrorDebugMetadata(normalized.stack);
   return {
     severity,

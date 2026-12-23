@@ -251,8 +251,19 @@ func (sm *systemdManager) getServiceStats(conn *dbus.Conn, refresh bool) []*syst
 		services = append(services, service)
 	}
 
-	// Remove services that no longer exist in systemd
+	sm.finishRefresh(currentUnits, ctx.Err() == nil)
+	return services
+}
+
+// finishRefresh publishes a complete scan. After a timeout the unvisited units are unknown,
+// not gone, so the previous inventory and its timestamp stay in place.
+func (sm *systemdManager) finishRefresh(currentUnits map[string]struct{}, complete bool) {
+	if !complete {
+		slog.Warn("systemd scan incomplete, keeping previous inventory", "visited", len(currentUnits))
+		return
+	}
 	sm.Lock()
+	defer sm.Unlock()
 	for unitName := range sm.serviceStatsMap {
 		if _, exists := currentUnits[unitName]; !exists {
 			delete(sm.serviceStatsMap, unitName)
@@ -260,8 +271,6 @@ func (sm *systemdManager) getServiceStats(conn *dbus.Conn, refresh bool) []*syst
 	}
 	sm.hasFreshStats = true
 	sm.lastSuccessfulRefresh = time.Now()
-	sm.Unlock()
-	return services
 }
 
 // updateServiceStats updates the statistics for a single systemd service.

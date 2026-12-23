@@ -1057,8 +1057,8 @@ final class TraceraTests: XCTestCase {
             expectedBatchId: "batch-64",
             requestedEventIds: ["event-1"]
         )
-        XCTAssertEqual(parsedPolicy.collectionPolicy.ignoredErrorPatterns.count, 64)
-        XCTAssertEqual(parsedPolicy.collectionPolicy.ignoredPageURLPrefixes, ["/pages/debug", "DebugViewController"])
+        XCTAssertEqual(parsedPolicy.collectionPolicy?.ignoredErrorPatterns.count, 64)
+        XCTAssertEqual(parsedPolicy.collectionPolicy?.ignoredPageURLPrefixes, ["/pages/debug", "DebugViewController"])
 
         await client.close()
     }

@@ -87,6 +87,7 @@ export type PipelineFlushOptions = Readonly<{
   maxTotalBytes?: number;
 }>;
 
+const MAX_RETRY_AFTER_PAUSE_MS = 5 * 60_000;
 const MAX_RECEIPT_REQUEUES_PER_EVENT = 3;
 
 export class TelemetryPipeline {
@@ -100,6 +101,8 @@ export class TelemetryPipeline {
   #flushRequested = false;
   #pendingFlushOptions: PipelineFlushOptions = {};
   #closed = false;
+  #generation = 0;
+  #pausedUntil = 0;
 
   constructor(options: TelemetryPipelineOptions) {
     this.#options = options;
@@ -300,6 +303,19 @@ export class TelemetryPipeline {
     this.#closed = true;
   }
 
+  /**
+   * Drops every undelivered event and one-shot signal, e.g. when consent is
+   * withdrawn. Repeating plugin presence is state rather than user data.
+   */
+  discard(): void {
+    this.#generation += 1;
+    this.#queue.clear();
+    this.#unreceiptedAttempts.clear();
+    for (const [name, entry] of this.#signals) {
+      if (!entry.repeat) this.#signals.delete(name);
+    }
+  }
+
   async flush(
     options: PipelineFlushOptions = {},
   ): Promise<void> {
@@ -307,12 +323,13 @@ export class TelemetryPipeline {
       1,
       Math.min(15_000, options.budgetMs ?? 15_000),
     );
+    if (options.keepalive) return this.#flushKeepalive(budgetMs, options);
+    if (Date.now() < this.#pausedUntil) return;
     this.#flushDeadline = Math.min(
       this.#flushDeadline,
       Date.now() + budgetMs,
     );
     this.#pendingFlushOptions = {
-      ...(options.keepalive ? { keepalive: true } : {}),
       ...(options.maxBatchBytes !== undefined
         ? { maxBatchBytes: options.maxBatchBytes }
         : {}),
@@ -352,11 +369,79 @@ export class TelemetryPipeline {
     }));
   }
 
+  /**
+   * A closing page cannot wait for an in-flight request, so every segment that
+   * fits the shared browser keepalive budget is handed over in this very task.
+   */
+  async #flushKeepalive(
+    budgetMs: number,
+    options: PipelineFlushOptions,
+  ): Promise<void> {
+    let remainingBytes = Math.max(
+      1,
+      options.maxTotalBytes ?? TRACERA_PROTOCOL_LIMITS.collectBytes,
+    );
+    const attempts: Promise<unknown>[] = [];
+    while (this.#queue.size > 0) {
+      const context = this.#queue.peek()!.context;
+      const byteLimit = Math.min(
+        remainingBytes,
+        options.maxBatchBytes ?? TRACERA_PROTOCOL_LIMITS.collectBytes,
+        TRACERA_PROTOCOL_LIMITS.collectBytes,
+      );
+      const events: CollectEventV2[] = [];
+      let request: CollectRequestV2 | undefined;
+      let requestBytes = 0;
+      while (events.length < this.#options.maxEvents) {
+        const next = this.#queue.peek();
+        if (!next || next.context.revision !== context.revision) break;
+        const candidate = this.#buildRequest(context, [...events, next.event]);
+        const bytes = canonicalJsonBytes(candidate);
+        if (bytes > byteLimit) break;
+        this.#queue.shift();
+        events.push(next.event);
+        request = candidate;
+        requestBytes = bytes;
+      }
+      if (!request) break;
+      remainingBytes -= requestBytes;
+      attempts.push(
+        sendCollect({
+          request,
+          transport: this.#options.transport,
+          budgetMs,
+          ...(this.#options.onReport
+            ? { onReport: this.#options.onReport }
+            : {}),
+          readControl: false,
+          keepalive: true,
+        }),
+      );
+    }
+    await Promise.all(attempts);
+  }
+
+  #buildRequest(
+    context: RuntimeContextSnapshot,
+    events: CollectEventV2[],
+    pluginSignals?: Record<string, JsonObject>,
+  ): CollectRequestV2 {
+    return {
+      schemaVersion: 2,
+      meta: { ...context.meta, sentAt: Date.now() },
+      events,
+      ...(pluginSignals ? { pluginSignals } : {}),
+      ...(this.#requestExtensions === undefined
+        ? {}
+        : { extensions: this.#requestExtensions }),
+    };
+  }
+
   async #flushCycle(
     budgetMs: number,
     options: PipelineFlushOptions = {},
   ): Promise<void> {
-    const keepalive = options.keepalive === true;
+    const generation = this.#generation;
     const batchByteLimit = Math.max(
       1,
       Math.min(
@@ -370,12 +455,14 @@ export class TelemetryPipeline {
         : Number.POSITIVE_INFINITY;
     let totalBytesSent = 0;
     let remainingEvents = this.#queue.size;
-    const signals = keepalive ? [] : this.#snapshotSignals();
+    const signals = this.#snapshotSignals();
     const pendingSignals = new Set(signals);
 
     while (
       (remainingEvents > 0 || pendingSignals.size > 0) &&
       Date.now() < this.#flushDeadline &&
+      Date.now() >= this.#pausedUntil &&
+      generation === this.#generation &&
       totalBytesSent < totalByteLimit
     ) {
       const oldest = remainingEvents > 0 ? this.#queue.peek() : null;
@@ -409,39 +496,18 @@ export class TelemetryPipeline {
       ) {
         const next = this.#queue.peek();
         if (!next || next.context.revision !== context.revision) break;
-        const candidate: CollectRequestV2 = {
-          schemaVersion: 2,
-          meta: { ...context.meta, sentAt: Date.now() },
-          events: [...events, next.event],
-          ...(pluginSignals ? { pluginSignals } : {}),
-          ...(this.#requestExtensions === undefined
-            ? {}
-            : { extensions: this.#requestExtensions }),
-        };
-        const candidateBytes = canonicalJsonBytes(candidate);
-        if (candidateBytes > effectiveBatchLimit) {
-          if (events.length > 0 || keepalive) break;
-        }
+        const candidateBytes = canonicalJsonBytes(
+          this.#buildRequest(context, [...events, next.event], pluginSignals),
+        );
+        if (candidateBytes > effectiveBatchLimit && events.length > 0) break;
         const shifted = this.#queue.shift();
         if (!shifted) break;
         events.push(shifted.event);
         shiftedEntries.push(shifted);
       }
       if (events.length === 0 && !pluginSignals) break;
-      const request: CollectRequestV2 = {
-        schemaVersion: 2,
-        meta: { ...context.meta, sentAt: Date.now() },
-        events,
-        ...(pluginSignals ? { pluginSignals } : {}),
-        ...(this.#requestExtensions === undefined
-          ? {}
-          : { extensions: this.#requestExtensions }),
-      };
+      const request = this.#buildRequest(context, events, pluginSignals);
       const requestBytes = canonicalJsonBytes(request);
-      if (keepalive && requestBytes > effectiveBatchLimit) {
-        this.#queue.prepend(shiftedEntries);
-        break;
-      }
       const disposition = await sendCollect({
         request,
         transport: this.#options.transport,
@@ -471,9 +537,13 @@ export class TelemetryPipeline {
         ...(this.#options.onDeliveryReceipt
           ? { onDeliveryReceipt: this.#options.onDeliveryReceipt }
           : {}),
-        readControl: !keepalive && this.#options.shouldReadControl?.() === true,
-        ...(keepalive ? { keepalive: true } : {}),
+        onRetryAfter: (delayMs) => {
+          this.#pausedUntil =
+            Date.now() + Math.min(MAX_RETRY_AFTER_PAUSE_MS, delayMs);
+        },
+        readControl: this.#options.shouldReadControl?.() === true,
       });
+      if (generation !== this.#generation) return;
       totalBytesSent += requestBytes;
       remainingEvents -= events.length;
       if (disposition) {

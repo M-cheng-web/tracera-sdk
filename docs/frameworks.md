@@ -7,7 +7,7 @@
 ## Vue 2
 
 ```bash
-pnpm add ./tracera-browser-1.0.0.tgz
+pnpm add ./tracera-sdk-browser-1.0.0.tgz
 ```
 
 ```ts
@@ -43,7 +43,7 @@ await client.destroy();
 ## Vue 3
 
 ```bash
-pnpm add ./tracera-browser-1.0.0.tgz
+pnpm add ./tracera-sdk-browser-1.0.0.tgz
 ```
 
 ```ts
@@ -74,7 +74,7 @@ router.afterEach((to) => {
 ## React
 
 ```bash
-pnpm add ./tracera-browser-1.0.0.tgz
+pnpm add ./tracera-sdk-browser-1.0.0.tgz
 ```
 
 ```tsx
@@ -114,7 +114,7 @@ export class AppErrorBoundary extends Component<
 ## Nuxt
 
 ```bash
-pnpm add ./tracera-browser-1.0.0.tgz
+pnpm add ./tracera-sdk-browser-1.0.0.tgz
 ```
 
 创建仅在 Client 执行的插件，例如 `plugins/tracera.client.ts`：
@@ -153,7 +153,7 @@ export default defineNuxtPlugin((nuxtApp) => {
 UniApp 是独立主运行时，不与 `@tracera/browser` 同时安装。它当前属于源码级预览，必须在最终 H5、微信小程序或 App 目标中人工验证。
 
 ```bash
-pnpm add ./tracera-uniapp-1.0.0.tgz
+pnpm add ./tracera-sdk-uniapp-1.0.0.tgz
 ```
 
 ```ts
@@ -165,20 +165,29 @@ export const tracera = createTraceraUniApp({
   accessKey: "application-access-key",
 });
 
-// 当宿主将 uni.request 冻结为只读时（getStatus().requestInstrumentation === "readonly_host"），
-// 使用 wrapRequest 显式封装业务请求客户端：
-export const observedRequest = wrapRequest(tracera, uni.request.bind(uni));
+// 只有宿主的 uni.request 无法自动包装时才需要手动封装，否则同一请求会上报两次：
+export const observedRequest =
+  tracera.getStatus().requestInstrumentation === "readonly_host"
+    ? wrapRequest(tracera, uni.request.bind(uni))
+    : uni.request;
 
-// 分别绑定到宿主对应的 App 生命周期回调
+// 绑定到 App 的 onLaunch。前后台切换由 SDK 通过 uni.onAppShow / uni.onAppHide 自动采集；
+// 只有宿主没有这两个 API 时才手动调用 tracera.onAppShow() / tracera.onAppHide()。
 export const onAppLaunch = () => tracera.onAppLaunch("cold");
-export const onAppShow = () => tracera.onAppShow();
-export const onAppHide = () => tracera.onAppHide();
 
 // 分别绑定到当前 Page 的进入和离开回调
 export const onPageShow = (route: string) =>
   tracera.reportPageView({ route });
 export const onPageHide = () => tracera.onPageHide("navigation");
 ```
+
+**H5 发行构建必须关闭 `uni` 摇树**，否则工具链会把全局 `uni` 替换为空对象，SDK 无法采集。在 `manifest.json` 中设置：
+
+```json
+{ "h5": { "optimization": { "treeShaking": { "enable": false } } } }
+```
+
+运行时不可用或编译目标不受支持（例如支付宝、抖音小程序）时，SDK 不会向宿主抛错，也不会上报：它在控制台提示一次，并在 `getDiagnostics()` 中记录 `UNI_RUNTIME_UNAVAILABLE` 或 `UNI_PLATFORM_UNSUPPORTED`。传入的对象不是全局 `uni`（例如 `{ request: uni.request }`）时，`requestInstrumentation` 为 `readonly_host`，业务请求需要用 `wrapRequest` 封装。
 
 它只使用未包装的原始 `uni.request` 进行自身上报，不使用 fetch 或 Beacon；`runtimePlatform` 上报真实编译目标（H5 为 `web`、微信小程序为 `wechat_miniapp`、App 为 `ios` / `android`）并保持 `framework: "uniapp"`。对 `uni.request` 的观测遵循零 Promise 破坏原则，不会向无回调调用注入 `success`/`fail`。宿主拥有客观计时时，才调用 `reportAppStartPerformance` 或 `reportPageRender`，不得估算缺失时长。不同目标的 App/Page 生命周期绑定方式不同，仓库 `consumers/uniapp` 是完整宿主接线参考。
 
@@ -187,7 +196,7 @@ export const onPageHide = () => tracera.onPageHide("navigation");
 原生微信小程序与小游戏使用 `@tracera/wechat-miniapp`：
 
 ```bash
-pnpm add ./tracera-wechat-miniapp-1.0.0.tgz
+pnpm add ./tracera-sdk-wechat-miniapp-1.0.0.tgz
 ```
 
 ```ts
@@ -204,8 +213,11 @@ export const miniAppClient = createTraceraWeChatMiniApp({
   accessKey: "application-access-key",
 });
 
-// 若 wx.request 为只读/冻结属性（miniAppClient.getStatus().requestInstrumentation === "readonly_host"）：
-export const wxRequest = wrapRequest(miniAppClient, wx.request.bind(wx));
+// 只有 wx.request 为只读/冻结属性时才需要手动封装，否则同一请求会上报两次：
+export const wxRequest =
+  miniAppClient.getStatus().requestInstrumentation === "readonly_host"
+    ? wrapRequest(miniAppClient, wx.request.bind(wx))
+    : wx.request;
 
 // 微信小游戏（自动采集 wx.onError 与 wx.onMemoryWarning，不伪造 Page View）：
 export const miniGameClient = createTraceraWeChatMiniGame({
@@ -220,7 +232,7 @@ export const miniGameClient = createTraceraWeChatMiniGame({
 这些运行时直接安装并初始化 `@tracera/browser`：
 
 ```bash
-pnpm add ./tracera-browser-1.0.0.tgz
+pnpm add ./tracera-sdk-browser-1.0.0.tgz
 ```
 
 只在 Browser/Client 生命周期中初始化，并在框架路由完成后调用 `client.reportPageView({ route: pathname })`。当框架路由成为页面权威时，将 `integrations.pageView` 设为 `false`。Electron 只支持 Renderer；不得在 Main Process 初始化 Browser SDK。完整可运行宿主位于仓库 `examples/`。

@@ -1,6 +1,8 @@
 # 公共应用遥测协议 V2
 
-`@tracera/protocol` 是不依赖 DOM 的严格运行时契约。Parser 会拒绝未知字段、无效组合、超过 JSON 深度/Key/Array/Byte 限制的内容，以及旧 Schema Version。仅有 Type 无法校验不可信输入。
+`@tracera/protocol` 是不依赖 DOM 的严格运行时契约。严格 Parser 会拒绝未知字段、无效组合、超过 JSON 深度/Key/Array/Byte 限制的内容，以及旧 Schema Version。仅有 Type 无法校验不可信输入。服务端接收批次时使用 `parseCollectRequestTolerant`：Envelope 仍严格校验，单个无效或未知事件单独列出，不影响同批其他事件。
+
+1.0 的枚举与字段是封闭集合，旧版服务端会拒绝它不认识的值。新增枚举值或字段时，必须先升级服务端，再发布会使用它们的 SDK。
 
 ## Collect
 

@@ -14,7 +14,7 @@ Pod::Spec.new do |spec|
   spec.private_header_files = "Sources/CTraceraCrash/TraceraCrashInternal.h", "Sources/CTraceraCrash/KSCrash/include/**/*.h"
   spec.preserve_paths = ["NOTICE", "LICENSE-APSL-2.0"]
   spec.resource_bundles = { "TraceraPrivacy" => ["Sources/Tracera/PrivacyInfo.xcprivacy"] }
-  spec.library = "sqlite3"
+  spec.libraries = "sqlite3", "z"
   spec.pod_target_xcconfig = {
     "DEFINES_MODULE" => "YES",
     "GCC_PREPROCESSOR_DEFINITIONS" => "$(inherited) _DARWIN_C_SOURCE=1 KSCRASH_NAMESPACE=_Tracera",

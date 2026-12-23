@@ -7,7 +7,8 @@ const forbidden = [
   /\/Users\//,
   /[A-Za-z]:\\Users\\/,
   /workspace:\*/,
-  /(?:^|[^A-Za-z0-9_])(?:file|link):/,
+  // A dependency specifier has no space after the colon, unlike `file: string`.
+  /(?:^|[^A-Za-z0-9_])(?:file|link):(?!\s)/,
 ];
 
 async function visit(directory) {

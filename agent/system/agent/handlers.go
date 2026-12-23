@@ -23,6 +23,8 @@ const (
 	errActionUnsupported requestFailure = "unsupported_action"
 	errDetailMissing     requestFailure = "TARGET_NOT_FOUND"
 	errDetailFailed      requestFailure = "DETAIL_FAILED"
+	// The arguments of one request are wrong; the connection itself stays valid.
+	errInvalidRequest requestFailure = "INVALID_REQUEST"
 )
 
 func detailFailure(err error) error {
@@ -120,7 +122,7 @@ func (h *GetDataHandler) Handle(hctx *HandlerContext) error {
 		return fmt.Errorf("decode data request options: %w", err)
 	}
 	if options.CacheTimeMs == 0 {
-		return errors.New("cache time must be greater than zero")
+		return errInvalidRequest
 	}
 
 	sysStats, err := hctx.Agent.gatherStats(options)
@@ -153,16 +155,16 @@ func (h *GetContainerLogsHandler) Handle(hctx *HandlerContext) error {
 		return err
 	}
 	if err := validateContainerID(req.ContainerID); err != nil {
-		return err
+		return errInvalidRequest
 	}
 	if req.SinceUnixSec < 0 || req.UntilUnixSec < 0 {
-		return errors.New("invalid log time range")
+		return errInvalidRequest
 	}
 	if req.SinceUnixSec > 0 && req.UntilUnixSec > 0 && req.UntilUnixSec < req.SinceUnixSec {
-		return errors.New("invalid log time range")
+		return errInvalidRequest
 	}
 	if len(strings.TrimSpace(req.Keyword)) > maxLogKeywordBytes {
-		return errors.New("log keyword too long")
+		return errInvalidRequest
 	}
 	if hctx.Agent.dockerManager == nil {
 		return errDetailUnsupported
@@ -222,7 +224,7 @@ func (h *GetContainerInfoHandler) Handle(hctx *HandlerContext) error {
 		return err
 	}
 	if err := validateContainerID(req.ContainerID); err != nil {
-		return err
+		return errInvalidRequest
 	}
 	if hctx.Agent.dockerManager == nil {
 		return errDetailUnsupported
@@ -289,7 +291,7 @@ func (h *GetSystemdInfoHandler) Handle(hctx *HandlerContext) error {
 		return err
 	}
 	if req.ServiceName == "" || len(req.ServiceName) > 128 || strings.ContainsAny(req.ServiceName, "/\\\x00\n\r") {
-		return errors.New("invalid service name")
+		return errInvalidRequest
 	}
 	if hctx.Agent.systemdManager == nil {
 		return errDetailUnsupported

@@ -97,6 +97,50 @@ function Protect-PrivateDirectory([string]$Path) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to secure ACLs for $Path" }
 }
 
+function Assert-TrustedOwner([string]$Path) {
+    # Any local user may create folders in ProgramData; an owner can always restore their own access.
+    $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @("S-1-5-18", "S-1-5-32-544")) {
+        throw "Refusing $Path because it is owned by $owner instead of SYSTEM or Administrators. Inspect and remove it, then install again."
+    }
+}
+
+function Initialize-InstallRoot {
+    $created = @()
+    $current = $installRoot.TrimEnd("\")
+    $programData = $env:ProgramData.TrimEnd("\")
+    $insideProgramData = $current.StartsWith("$programData\", [StringComparison]::OrdinalIgnoreCase)
+    $paths = @($current)
+    while ($insideProgramData) {
+        $current = Split-Path -Parent $current
+        if ($current -eq $programData) { break }
+        $paths = @($current) + $paths
+    }
+    foreach ($path in $paths) {
+        if (Test-Path -LiteralPath $path) {
+            Assert-TrustedOwner $path
+        } else {
+            # Without -Force this fails when somebody else creates the folder first.
+            New-Item -ItemType Directory -Path $path | Out-Null
+            $created += $path
+        }
+    }
+    foreach ($path in $created) {
+        & icacls.exe $path /setowner '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to set the owner of $path" }
+    }
+    # SYSTEM executes what is stored here, so other users may read but never write.
+    & icacls.exe $installRoot /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to secure ACLs for $installRoot" }
+    foreach ($item in Get-ChildItem -LiteralPath $installRoot -Force | Where-Object { $_.Name -notin @("config", "data") }) {
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Links are not allowed in the installation root: $($item.FullName)"
+        }
+        & icacls.exe $item.FullName /reset /T /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to secure ACLs for $($item.FullName)" }
+    }
+}
+
 function Assert-ReleasePayload {
     $candidate = Join-Path $packageRoot "tracera-agent.exe"
     $buildManifestPath = Join-Path $packageRoot "BUILD-MANIFEST.json"
@@ -152,6 +196,9 @@ function Assert-ReleasePayload {
 }
 
 function Copy-ReleasePayload {
+    # A foreign DLL next to the binary would be loaded by it.
+    $binDir = Join-Path $installRoot "bin"
+    if (Test-Path -LiteralPath $binDir) { Remove-Item -LiteralPath $binDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Join-Path $installRoot "bin") | Out-Null
     $candidate = Join-Path $packageRoot "tracera-agent.exe"
     Copy-Item -LiteralPath $candidate -Destination (Join-Path $installRoot "bin\tracera-agent.exe.new") -Force
@@ -219,6 +266,9 @@ switch ($Action) {
         $profileStaging = Join-Path $env:TEMP "tracera-agent-profile-$PID.json"
         $reuseExistingProfile = $false
         if ([string]::IsNullOrWhiteSpace($ServerUrl) -and [string]::IsNullOrWhiteSpace($AccessKeyFile) -and (-not $AccessKeyStdin)) {
+            if ($AllowInsecureHttp -or (-not [string]::IsNullOrWhiteSpace($CaCert)) -or (-not [string]::IsNullOrWhiteSpace($ProxyUrl))) {
+                throw "-AllowInsecureHttp, -CaCert and -ProxyUrl only apply to a new profile; also supply -ServerUrl and the enrollment key."
+            }
             if (Test-Path -LiteralPath $profileTarget -PathType Leaf) {
                 Assert-RegularFile $profileTarget "existing Agent connection profile"
                 & $candidate profile validate $profileTarget | Out-Null
@@ -253,7 +303,12 @@ switch ($Action) {
         if ($installed -and ((-not (Test-Path -LiteralPath $binary)) -or $null -eq (Get-AgentTask))) {
             throw "Tracera Agent installation is incomplete; repair or uninstall it explicitly."
         }
-        New-Item -ItemType Directory -Force -Path $installRoot, (Join-Path $installRoot "config"), $dataDir, $logsDir | Out-Null
+        Initialize-InstallRoot
+        foreach ($path in @((Join-Path $installRoot "config"), $dataDir)) {
+            New-Item -ItemType Directory -Force -Path $path | Out-Null
+            Protect-PrivateDirectory $path
+        }
+        New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
         $backup = Join-Path $env:TEMP "tracera-agent-backup-$PID"
         New-Item -ItemType Directory -Force -Path $backup | Out-Null
         try {
@@ -273,8 +328,6 @@ switch ($Action) {
                 if (-not $reuseExistingProfile) {
                     Copy-Item -LiteralPath $profileStaging -Destination $profileTarget -Force
                 }
-                Protect-PrivateDirectory (Join-Path $installRoot "config")
-                Protect-PrivateDirectory $dataDir
                 Assert-InstalledProfile
                 Register-AgentTask
                 if (-not $NoStart) { Start-AgentTask }
@@ -282,7 +335,9 @@ switch ($Action) {
             catch {
                 Stop-AgentTask
                 if ($installed) {
-                    Remove-Item -LiteralPath (Join-Path $installRoot "bin") -Recurse -Force
+                    if (Test-Path -LiteralPath (Join-Path $installRoot "bin")) {
+                        Remove-Item -LiteralPath (Join-Path $installRoot "bin") -Recurse -Force
+                    }
                     Copy-Item -LiteralPath (Join-Path $backup "bin") -Destination (Join-Path $installRoot "bin") -Recurse
                     Copy-Item -LiteralPath (Join-Path $backup "windows-run.ps1") -Destination $runner -Force
                     if (Test-Path -LiteralPath (Join-Path $backup "profile.json") -PathType Leaf) {

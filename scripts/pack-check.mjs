@@ -3,6 +3,7 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pnpm } from "./pnpm.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const names = [
@@ -20,14 +21,13 @@ try {
   const tarballs = [];
   for (const directory of names) {
     execFileSync(
-      "pnpm",
-      [
+      ...pnpm(
         "--dir",
         path.join(root, "packages", directory),
         "pack",
         "--pack-destination",
         temporary,
-      ],
+      ),
       {
         cwd: root,
         stdio: "pipe",
@@ -40,7 +40,7 @@ try {
     tarballs.push(tarball);
     const entries = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })
       .trim()
-      .split("\n");
+      .split(/\r?\n/u);
     for (const required of [
       "package/package.json",
       "package/README.md",
@@ -78,6 +78,12 @@ try {
       }
     }
     collectExportTargets(manifest.exports);
+    if (["@tracera/protocol", "@tracera/wechat-miniapp"].includes(manifest.name)) {
+      if (typeof manifest.miniprogram !== "string") {
+        throw new Error(`${manifest.name} must declare a miniprogram directory`);
+      }
+      publicTargets.add(`./${manifest.miniprogram}/index.js`);
+    }
     for (const target of publicTargets) {
       if (
         target.startsWith("./") &&
@@ -315,13 +321,12 @@ parseArtifactUploadTicketRequest({
 `,
   );
   execFileSync(
-    "pnpm",
-    [
+    ...pnpm(
       "install",
       "--config.auto-install-peers=false",
       "--strict-peer-dependencies=false",
       "--ignore-scripts",
-    ],
+    ),
     { cwd: temporary, stdio: "inherit" },
   );
   execFileSync(

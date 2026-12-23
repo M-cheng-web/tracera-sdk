@@ -15,6 +15,7 @@ import {
   parseCollectControlEnvelope,
   parseDebugArtifactManifest,
   parseDurableCollectSuccessEnvelope,
+  parseErrorEnvelope,
   parseArtifactUploadTicketRequest,
   parsePageSpyControl,
   parseTrafficAttribution,
@@ -588,6 +589,38 @@ describe("platform-neutral protocol v2", () => {
     expect(parsed.invalidPluginControls).toEqual(["Broken"]);
   });
 
+  it("keeps the receipt when policy, controls, or the request ID are unusable", () => {
+    const response = (result: object) => ({
+      success: true,
+      message: "",
+      code: "SUCCESS",
+      result: {
+        schemaVersion: 2,
+        deliveryReceipt: {
+          schemaVersion: 1,
+          batchId: "batch-1",
+          acceptedEventIds: ["event-1"],
+        },
+        ...result,
+      },
+      timestamp: 1_800_000_000_000,
+      requestId: "request-1",
+    });
+    for (const [result, requestId] of [
+      [{ pluginControls: {} }, "request-1"],
+      [{ collectionPolicy: { schemaVersion: 2, revision: 0 }, pluginControls: "bad" }, "request-1"],
+      [{ pluginControls: {} }, "rewritten-by-gateway"],
+    ] as const) {
+      const parsed = parseCollectControlEnvelope(response(result), requestId);
+      expect(parsed.collectionPolicy).toBeNull();
+      expect(parsed.deliveryReceipt?.acceptedEventIds).toEqual(["event-1"]);
+      expect(
+        parseDurableCollectSuccessEnvelope(response(result), "batch-1", ["event-1"], requestId)
+          .result.deliveryReceipt.acceptedEventIds,
+      ).toEqual(["event-1"]);
+    }
+  });
+
   it("does not parse controls for plugins that did not subscribe", () => {
     const parsed = parseCollectControlEnvelope({
       success: true,
@@ -925,10 +958,62 @@ describe("platform-neutral protocol v2", () => {
         pluginControls: {},
       },
     });
-    expect(control.collectionPolicy.ignoredPageUrlPrefixes).toEqual([
+    expect(control.collectionPolicy?.ignoredPageUrlPrefixes).toEqual([
       "/pages/debug",
       "DebugViewController",
       "https://app.test/internal",
+    ]);
+  });
+
+  it("answers hostile structures with a protocol error or a safe value", () => {
+    const request = (data: unknown, pageUrl = "https://example.test/path") => ({
+      ...validRequest(),
+      events: [{ ...validEvent(), type: "custom", name: "checkout", pageUrl, data }],
+    });
+    let deep: unknown = 1;
+    for (let index = 0; index < 100_000; index += 1) deep = [deep];
+    for (const parse of [parseCollectRequest, parseCollectRequestTolerant, parseBeaconRequest]) {
+      expect(() => parse(request({ deep }))).toThrow(ProtocolValidationError);
+      expect(() => parse(undefined)).toThrow(ProtocolValidationError);
+    }
+
+    const parsed = parseCollectRequest(request(JSON.parse('{"nested":{"__proto__":{"admin":true}}}')));
+    const nested = (parsed.events[0]!.data as { nested: Record<string, unknown> }).nested;
+    expect(Object.getPrototypeOf(nested)).toBe(Object.prototype);
+    expect(nested.admin).toBeUndefined();
+    expect(Object.keys(nested)).toEqual(["__proto__"]);
+
+    // 1,000 characters on input, 9,000 after percent-encoding.
+    expect(() => parseCollectRequest(request({}, `https://example.test/${"页".repeat(1_000)}`))).toThrow(
+      ProtocolValidationError,
+    );
+    const encoded = parseCollectRequest(request({}, `https://example.test/${"页".repeat(200)}`));
+    expect(parseCollectRequest(JSON.parse(JSON.stringify(encoded)))).toEqual(encoded);
+  });
+
+  it("parses error envelopes with optional validation issues", () => {
+    const plain = parseErrorEnvelope({
+      success: false,
+      message: "Bad request",
+      code: "INVALID_REQUEST",
+      result: null,
+      timestamp: 1_800_000_000_000,
+      requestId: "req-err-1",
+    });
+    expect(plain.code).toBe("INVALID_REQUEST");
+    expect(plain.issues).toBeUndefined();
+
+    const withIssues = parseErrorEnvelope({
+      success: false,
+      message: "Validation failed",
+      code: "INVALID_EVENT_PAYLOAD",
+      result: null,
+      timestamp: 1_800_000_000_000,
+      requestId: "req-err-2",
+      issues: [{ field: "$body.events[0]", message: "invalid field" }],
+    });
+    expect(withIssues.issues).toEqual([
+      { field: "$body.events[0]", message: "invalid field" },
     ]);
   });
 });

@@ -11,16 +11,26 @@ internal object NativeCrashIntegration {
     private const val IMAGE_ID_BYTES = 72
     private const val REPORT_ID_BYTES = 64
     private var loaded = false
+    private var installed = false
+    @Volatile private var cachedImages: List<NativeBinaryImage>? = null
 
-    fun installHandlerOnly(directory: File, initialCrashReportId: String): (() -> Unit)? {
+    @Synchronized
+    fun installHandlerOnly(directory: File, initialCrashReportId: String) {
         val record = File(directory, "pending-native-crash.bin")
         if (!loaded) {
             loaded = runCatching { System.loadLibrary("tracera_crash"); true }.getOrDefault(false)
         }
-        if (!loaded) return null
+        if (!loaded || installed) return
+        cachedImages = null
         runCatching { nativeSetCrashReportId(initialCrashReportId) }
-        if (nativeInstall(record.absolutePath) != 0) return null
-        return { nativeUninstall() }
+        installed = nativeInstall(record.absolutePath) == 0
+    }
+
+    @Synchronized
+    fun uninstall() {
+        if (!installed) return
+        installed = false
+        nativeUninstall()
     }
 
     fun setCrashReportId(reportId: String) {
@@ -28,28 +38,33 @@ internal object NativeCrashIntegration {
         runCatching { nativeSetCrashReportId(reportId) }
     }
 
-    private fun clearCrashArtifact(file: File) {
-        if (loaded) {
+    /** Empties the record in place while the handler holds it open, otherwise deletes it. */
+    @Synchronized
+    fun discard(file: File) {
+        if (installed) {
             runCatching { nativeAcknowledge() }
         } else {
             file.delete()
         }
     }
 
-    internal fun consume(client: TraceraClient, file: File, sidecar: CrashSidecar? = null) {
-        if (!file.exists()) return
+    /** Returns when the crash occurred once it is stored. */
+    internal fun consume(client: TraceraClient, file: File, sidecar: CrashSidecar? = null): Long? {
+        if (!file.exists()) return null
         val length = file.length()
-        if (length == 0L) return
+        if (length == 0L) return null
         if (length != RECORD_V5_SIZE) {
-            clearCrashArtifact(file)
-            return
+            discard(file)
+            return null
         }
         val parsed = runCatching { parseRecord(file.readBytes()) }.getOrNull()
         if (parsed == null) {
-            clearCrashArtifact(file)
-            return
+            discard(file)
+            return null
         }
-        val knownImages = sidecar?.binaryImages ?: binaryImages()
+        // Evidence written for another crash would attribute this one to the wrong user and session.
+        val evidence = sidecar?.takeIf { parsed.crashReportId == null || it.crashReportId == parsed.crashReportId }
+        val knownImages = evidence?.binaryImages.orEmpty()
         val loadAddressById = knownImages.mapNotNull { img -> img.loadAddress?.let { img.imageId to it } }.toMap()
         val frames = parsed.frames.map { frame ->
             buildMap<String, Any?> {
@@ -61,8 +76,9 @@ internal object NativeCrashIntegration {
             }
         }
         val reportId = parsed.crashReportId
-            ?: sidecar?.crashReportId
+            ?: evidence?.crashReportId
             ?: "crash-${UUID.randomUUID().toString().lowercase()}"
+        val occurredAt = parsed.occurredAt.takeIf { it > 0 } ?: System.currentTimeMillis()
         val committed = client.commitCrashRecoverySynchronously(
             errorName = "Signal${parsed.signal}",
             message = "Previous process terminated by native signal",
@@ -70,13 +86,13 @@ internal object NativeCrashIntegration {
             stack = "signal=${parsed.signal} code=${parsed.code} fault=0x${parsed.faultAddress.toULong().toString(16)} pc=0x${parsed.programCounter.toULong().toString(16)} frames=${frames.size}",
             frames = frames,
             crashReportId = reportId,
-            occurredAt = parsed.occurredAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
-            sidecar = sidecar,
+            occurredAt = occurredAt,
+            sidecar = evidence,
         )
         // Crash-safe recovery: ONLY truncate/delete the pending crash artifact AFTER SQLite WAL COMMIT succeeds.
-        if (committed) {
-            clearCrashArtifact(file)
-        }
+        if (!committed) return null
+        discard(file)
+        return occurredAt
     }
 
     private data class ParsedFrame(val instructionAddress: Long, val imageId: String?)
@@ -136,8 +152,16 @@ internal object NativeCrashIntegration {
     @JvmStatic private external fun nativeSetCrashReportId(reportId: String)
     @JvmStatic private external fun nativeAcknowledge()
     @JvmStatic private external fun nativeUninstall()
+    @JvmStatic private external fun nativeRefreshImages(): Boolean
     @JvmStatic private external fun nativeImageIds(): Array<String>
     @JvmStatic private external fun nativeBinaryImages(): Array<String>
+
+    /** Collects libraries loaded since the last call; `true` if there are any. */
+    fun refreshImages(): Boolean {
+        if (!loaded || !runCatching { nativeRefreshImages() }.getOrDefault(false)) return false
+        cachedImages = null
+        return true
+    }
 
     fun imageIds(): List<String> = if (loaded) {
         runCatching { nativeImageIds().filter(String::isNotEmpty).distinct().take(64) }.getOrDefault(emptyList())
@@ -145,7 +169,9 @@ internal object NativeCrashIntegration {
         emptyList()
     }
 
-    fun binaryImages(): List<NativeBinaryImage> = if (loaded) {
+    fun binaryImages(): List<NativeBinaryImage> = cachedImages ?: readBinaryImages().also { if (loaded) cachedImages = it }
+
+    private fun readBinaryImages(): List<NativeBinaryImage> = if (loaded) {
         runCatching {
             nativeBinaryImages().mapNotNull { entry ->
                 val parts = entry.split('|')

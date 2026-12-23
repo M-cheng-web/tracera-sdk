@@ -830,3 +830,193 @@ describe("WeChat Mini Program integration", () => {
     expect(JSON.stringify(err)).not.toContain("/secret-opted-out-page");
   });
 });
+
+type SentEvent = {
+  type: string;
+  name: string;
+  route?: string;
+  data: Record<string, unknown>;
+};
+
+describe("WeChat host boundaries", () => {
+  const options = { serverUrl: "https://collector.test/api", accessKey: "public-key" };
+  const policy = (overrides: Record<string, unknown> = {}) => ({
+    schemaVersion: 2,
+    revision: 3,
+    expiresAt: Date.now() + 60 * 60_000,
+    basePerformanceEnabled: true,
+    networkEnabled: true,
+    errorEnabled: true,
+    behaviorCustomEnabled: true,
+    detailSessionSampleRate: 1,
+    ignoredPageUrlPrefixes: [],
+    ignoredHttpUrlPrefixes: [],
+    ...overrides,
+  });
+  const sent = (reports: Array<Record<string, unknown>>, name?: string) =>
+    reports
+      .flatMap((report) => report.events as SentEvent[])
+      .filter((event) => name === undefined || event.name === name);
+  const start = (h: ReturnType<typeof harness>, extra: Record<string, unknown> = {}) => {
+    const created = createTraceraWeChatMiniApp({
+      wx: h.api,
+      globals: h.globals,
+      ...options,
+      ...extra,
+    });
+    client = created;
+    return created;
+  };
+
+  it("names each real error behind the shared MiniProgramError line", async () => {
+    const h = harness();
+    const active = start(h);
+    const emit = (value: unknown) => {
+      for (const listener of h.errors) listener(value as string);
+    };
+    for (let index = 0; index < 5; index += 1) {
+      emit(
+        `MiniProgramError\nfoo${index} is not defined\nReferenceError: foo${index} is not defined\n    at onTap (https://usr/app-service.js:1:${index + 10})`,
+      );
+    }
+    emit(
+      "SystemError (appServiceSDKScriptError)\nbad state\nTypeError: bad state\n    at run (https://usr/app-service.js:2:3)",
+    );
+    emit("MiniProgramError\nrequest:fail timeout");
+    emit({
+      message:
+        "MiniProgramError\ngame over\nRangeError: game over\n    at loop (https://usr/game.js:7:8)",
+      stack: "",
+    });
+    await active.flush();
+    const errors = sent(h.reports, "javascript").map((event) => event.data);
+    expect(errors.map((data) => `${String(data.errorName)}: ${String(data.message)}`)).toEqual([
+      ...Array.from({ length: 5 }, (_, i) => `ReferenceError: foo${i} is not defined`),
+      "TypeError: bad state",
+      "Error: request:fail timeout",
+      "RangeError: game over",
+    ]);
+    expect(errors.at(-1)?.frames).toMatchObject([{ line: 7, column: 8 }]);
+  });
+
+  it("applies the cached sampling decision on the next cold start and stops at optOut", async () => {
+    const h = harness(202, policy({ detailSessionSampleRate: 0 }));
+    const first = start(h);
+    first.track("warm-up");
+    await first.flush();
+    first.resetSession();
+    await first.destroy();
+    h.reports.length = 0;
+    // A new process and a new Session: only the policy cache survives.
+    const second = start(h, { session: { scope: "next-start" } });
+    h.api.request({ url: "https://api.test/a", success: () => undefined });
+    h.business.at(-1)!.success?.({ statusCode: 200, data: {} });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    second.track("done");
+    await second.flush();
+    expect(sent(h.reports, "done")).toHaveLength(1);
+    expect(sent(h.reports, "http")).toHaveLength(0);
+  });
+
+  it("measures the request, not the business callback or hook", async () => {
+    const h = harness();
+    const active = start(h, {
+      hooks: {
+        checkRequest: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 80));
+          return true;
+        },
+      },
+    });
+    h.api.request({
+      url: "https://api.test/a",
+      success: () => {
+        const until = Date.now() + 120;
+        while (Date.now() < until);
+      },
+    });
+    h.business[0]!.success?.({ statusCode: 200, data: {} });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await active.flush();
+    expect(Number(sent(h.reports, "http")[0]?.data.durationMs)).toBeLessThan(80);
+  });
+
+  it("keeps inherited page handlers", () => {
+    const h = harness();
+    start(h);
+    const base = { onTap: () => "tapped", onShow: () => "shown" };
+    h.globals.Page(Object.assign(Object.create(base) as Record<string, unknown>, { data: {} }));
+    const page = h.pageDefinition()!;
+    expect((page.onTap as () => string)()).toBe("tapped");
+    expect((page.onShow as () => string).call({ route: "pages/a" })).toBe("shown");
+  });
+
+  it("starts an expired Session on the page being entered", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const h = harness();
+      const active = start(h);
+      active.reportPageView({ route: "pages/old" });
+      await active.flush();
+      h.reports.length = 0;
+      vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
+      active.reportPageView({ route: "pages/new" });
+      await active.flush();
+      expect(sent(h.reports, "page_view").map((event) => event.route)).toEqual(["pages/new"]);
+      expect(sent(h.reports, "page_end").map((event) => event.route)).toEqual(["pages/old"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("delivers a background batch over a slow network", async () => {
+    const h = harness();
+    const request = h.api.request;
+    const aborted = vi.fn();
+    let delivered = 0;
+    const api = {
+      ...h.api,
+      request(input: Record<string, unknown>) {
+        const slow = { ...input } as RequestOptions;
+        const timer = setTimeout(() => {
+          delivered += 1;
+          request.call(h.api, slow);
+        }, 1_500);
+        return {
+          abort: () => {
+            clearTimeout(timer);
+            aborted();
+          },
+        };
+      },
+    } as WeChatMiniAppApi;
+    vi.useFakeTimers();
+    try {
+      const active = createTraceraWeChatMiniApp({ wx: api, globals: h.globals, ...options });
+      client = active;
+      active.track("before-hide");
+      const hidden = active.onAppHide();
+      await vi.advanceTimersByTimeAsync(1_600);
+      await hidden;
+      expect(aborted).not.toHaveBeenCalled();
+      expect(delivered).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores gateway errors silently and never sends after optOut", async () => {
+    const h = harness(502);
+    const active = start(h);
+    active.track("one");
+    await active.flush();
+    expect(JSON.stringify(active.getDiagnostics())).not.toContain("COLLECTION_POLICY_INVALID");
+    const before = h.reports.length;
+    active.track("queued");
+    active.addBreadcrumb(null as never);
+    active.optOut();
+    await active.flush();
+    await active.destroy();
+    expect(h.reports).toHaveLength(before);
+  });
+});

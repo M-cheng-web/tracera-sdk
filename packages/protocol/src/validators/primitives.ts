@@ -170,7 +170,14 @@ export function utf8Bytes(value: string): number {
 }
 
 export function canonicalJsonBytes(value: unknown): number {
-  return utf8Bytes(JSON.stringify(value));
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    // Nested too deeply for the engine, circular, or not representable at all.
+  }
+  if (json === undefined) fail("$value", "must be bounded JSON");
+  return utf8Bytes(json);
 }
 
 export function canonicalJson(value: unknown): string {
@@ -203,9 +210,9 @@ const DEFAULT_JSON_LIMITS: JsonCloneLimits = Object.freeze({
 });
 
 const STRUCTURED_EVENT_JSON_LIMITS: JsonCloneLimits = Object.freeze({
-  depth: 8,
-  keys: 4_096,
-  arrayLength: 256,
+  depth: TRACERA_PROTOCOL_LIMITS.structuredJsonDepth,
+  keys: TRACERA_PROTOCOL_LIMITS.structuredJsonKeys,
+  arrayLength: TRACERA_PROTOCOL_LIMITS.structuredJsonArrayLength,
   stringCharacters: TRACERA_PROTOCOL_LIMITS.nativeStackCharacters,
 });
 
@@ -249,7 +256,13 @@ function cloneJson(
       fail(field, "contains too many keys");
     }
     text(key, `${field} key`, 120);
-    result[key] = cloneJson(entry, `${field}.${key}`, depth + 1, counters, limits);
+    // Plain assignment of "__proto__" would replace the prototype instead of adding a key.
+    Object.defineProperty(result, key, {
+      value: cloneJson(entry, `${field}.${key}`, depth + 1, counters, limits),
+      configurable: true,
+      enumerable: true,
+      writable: true,
+    });
   }
   return result;
 }
@@ -383,7 +396,7 @@ export function parseUrl(value: unknown, field: string): string {
   ) {
     fail(field, "must be a sanitized absolute HTTP(S) URL");
   }
-  return url.href;
+  return normalizedUrl(url.href, field);
 }
 
 export function parseWebSocketUrl(value: unknown, field: string): string {
@@ -403,7 +416,12 @@ export function parseWebSocketUrl(value: unknown, field: string): string {
   ) {
     fail(field, "must be a canonical absolute WebSocket URL");
   }
-  return url.toString();
+  return normalizedUrl(url.toString(), field);
+}
+
+/** Percent-encoding can grow a URL; the parsed output must itself stay parseable. */
+function normalizedUrl(value: string, field: string): string {
+  return text(value, field, TRACERA_PROTOCOL_LIMITS.pageUrlCharacters);
 }
 
 export function parseNativeBinaryImages(
@@ -456,10 +474,19 @@ export function parseEnvelopeBase(
   input: Record<string, unknown>,
   success: boolean,
   tolerant = false,
+  extraAllowed: readonly string[] = [],
 ): void {
   exact(
     input,
-    ["success", "message", "code", "result", "timestamp", "requestId"],
+    [
+      "success",
+      "message",
+      "code",
+      "result",
+      "timestamp",
+      "requestId",
+      ...extraAllowed,
+    ],
     "$response",
     tolerant,
   );

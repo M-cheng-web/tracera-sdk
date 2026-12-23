@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pnpm } from "./pnpm.mjs";
 
 const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -33,7 +34,12 @@ await Promise.all([
 function stop(signal = "SIGTERM") {
   if (stopping) return;
   stopping = true;
-  for (const child of children) child.kill(signal);
+  for (const child of children) {
+    // Killing the cmd.exe that hosts pnpm would leave the dev server running.
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"]);
+    } else child.kill(signal);
+  }
 }
 
 for (const [id, runtime] of examples) {
@@ -55,8 +61,7 @@ for (const [id, runtime] of examples) {
             "--strictPort",
           ];
   const child = spawn(
-    "pnpm",
-    ["--filter", packageName, "exec", ...runtimeArgs],
+    ...pnpm("--filter", packageName, "exec", ...runtimeArgs),
     {
       stdio: "inherit",
       env: {

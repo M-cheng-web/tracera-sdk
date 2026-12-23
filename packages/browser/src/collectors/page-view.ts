@@ -29,9 +29,11 @@ export function installPageViewCollector(
     this: History,
     ...args: Parameters<History["replaceState"]>
   ): void {
+    const previousUrl = location.href;
     const result = Reflect.apply(originalReplace, this, args);
     try {
-      report(location.href, currentRoute());
+      // Routers often rewrite only history.state; that is not a navigation.
+      if (location.href !== previousUrl) report(location.href, currentRoute());
     } catch {
       // Host history result is authoritative.
     }

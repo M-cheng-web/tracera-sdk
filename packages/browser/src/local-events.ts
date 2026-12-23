@@ -31,13 +31,28 @@ export class BrowserLocalEventBus {
     "session-change": new Set(),
   };
 
+  #dispatching = false;
+
   constructor(debug: boolean) {
     this.#debug = debug;
   }
 
+  /** True while a host listener runs; its console output must not re-enter capture. */
+  get isDispatching(): boolean {
+    return this.#dispatching;
+  }
+
   emit<K extends LocalEventName>(name: K, payload: LocalEventMap[K]): void {
     for (const listener of this.#listeners[name]) {
-      safeAsync(() => listener(payload));
+      safeAsync(() => {
+        const outer = this.#dispatching;
+        this.#dispatching = true;
+        try {
+          return listener(payload);
+        } finally {
+          this.#dispatching = outer;
+        }
+      });
     }
   }
 
@@ -62,7 +77,7 @@ export class BrowserLocalEventBus {
     const notice: CaptureNotice = Object.freeze({
       outcome: result.status,
       type: event.type,
-      name: event.name.slice(0, 120),
+      name: String(event.name).slice(0, 120),
       ...(result.status === "accepted" && result.eventId
         ? { eventId: result.eventId }
         : {}),

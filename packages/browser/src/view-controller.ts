@@ -106,6 +106,7 @@ export class BrowserViewController {
   #lastReportedKey = "";
   #lastReportedAt = 0;
   #viewTransitioning = false;
+  #viewRecorded = false;
   #viewFinished = false;
   #pageEndSent = false;
   #pageEndBeacon: PageEndBeaconStatus;
@@ -353,6 +354,7 @@ export class BrowserViewController {
         false,
         context,
       );
+      this.#viewRecorded = result.status === "accepted";
       if (!callbacks.isOptedOut()) {
         callbacks.breadcrumbs.push({
           timestamp: now,
@@ -372,6 +374,24 @@ export class BrowserViewController {
     } finally {
       this.#viewTransitioning = false;
     }
+  }
+
+  /** Consent given on an already open page still counts that page once. */
+  reportUnrecordedView(deps: ViewSessionRotationDeps): void {
+    const view = this.#currentView;
+    if (!view || this.#viewRecorded || this.#viewTransitioning) return;
+    this.#lastReportedUrl = "";
+    this.commitView(
+      view.pageUrl,
+      view.route,
+      undefined,
+      undefined,
+      { force: true },
+      Date.now(),
+      true,
+      deps.commitCallbacks,
+      view.pageIdentity,
+    );
   }
 
   changeView(

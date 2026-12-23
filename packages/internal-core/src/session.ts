@@ -3,7 +3,7 @@ import {
   type TrafficAttributionV2,
 } from "@tracera/protocol";
 import { selectDetailSession } from "./collection-policy";
-import { randomId } from "./utils";
+import { localDigest, randomId } from "./utils";
 
 export const SESSION_DEFAULT_IDLE_TIMEOUT_MS = 30 * 60_000;
 export const SESSION_MIN_IDLE_TIMEOUT_MS = 60_000;
@@ -27,6 +27,8 @@ export type StoredSessionRecord = Readonly<{
   detailSessionSelected: boolean;
   detailSessionSampleRate: number;
   attribution?: TrafficAttributionV2;
+  /** Local digest of the last known user; never leaves the device. */
+  userDigest?: string;
 }>;
 
 export type SessionSnapshot = Readonly<{
@@ -73,6 +75,7 @@ export type SessionManagerOptions = Readonly<{
   getDetailSessionSampleRate: () => number;
   includeAttribution?: boolean;
   resolveInitialAttribution?: () => TrafficAttributionV2 | undefined;
+  initialUserId?: string;
   now?: () => number;
   createSessionId?: () => string;
 }>;
@@ -163,6 +166,9 @@ function readStoredSession(
       detailSessionSelected: value.detailSessionSelected,
       detailSessionSampleRate: value.detailSessionSampleRate,
       ...(attribution === undefined ? {} : { attribution }),
+      ...(typeof value.userDigest === "string"
+        ? { userDigest: value.userDigest.slice(0, 40) }
+        : {}),
     });
   } catch {
     return null;
@@ -194,6 +200,8 @@ export class SessionManager {
   #detailSessionSampleRate: number;
   #attribution: TrafficAttributionV2 | undefined;
   #rotating = false;
+  #userDigest: string | undefined;
+  #currentUserDigest: string | undefined;
 
   constructor(options: SessionManagerOptions) {
     this.#storageKey = sessionStorageKey(
@@ -217,7 +225,8 @@ export class SessionManager {
 
     const idPattern = options.idPattern ?? DEFAULT_SESSION_ID_PATTERN;
     const initialNow = this.#now();
-    const restored = this.#optedOut
+    this.#currentUserDigest = this.#digestUser(options.initialUserId);
+    const stored = this.#optedOut
       ? null
       : readStoredSession(
           this.#storage,
@@ -230,6 +239,13 @@ export class SessionManager {
           initialNow,
         );
 
+    const restored =
+      stored?.userDigest !== undefined &&
+      this.#currentUserDigest !== undefined &&
+      stored.userDigest !== this.#currentUserDigest
+        ? null
+        : stored;
+    this.#userDigest = this.#currentUserDigest ?? restored?.userDigest;
     this.#restoredFromStorage = restored !== null;
     this.#id = restored?.id ?? this.#createSessionId();
     this.#startedAt = restored?.startedAt ?? initialNow;
@@ -252,6 +268,25 @@ export class SessionManager {
     if (!this.#optedOut) {
       this.persist(initialNow, true);
     }
+  }
+
+  #digestUser(userId: string | undefined): string | undefined {
+    return userId === undefined ? undefined : localDigest(userId);
+  }
+
+  /** True when a restored Session already belongs to somebody else. */
+  belongsToOtherUser(userId: string): boolean {
+    return (
+      this.#userDigest !== undefined &&
+      this.#userDigest !== this.#digestUser(userId)
+    );
+  }
+
+  /** Records who owns the Session so a full page reload cannot merge users. */
+  setUser(userId: string | undefined): void {
+    this.#currentUserDigest = this.#digestUser(userId);
+    this.#userDigest = this.#currentUserDigest;
+    if (!this.#rotating) this.persist(this.#now(), true);
   }
 
   get id(): string {
@@ -347,6 +382,9 @@ export class SessionManager {
         ...(this.#includeAttribution && this.#attribution !== undefined
           ? { attribution: this.#attribution }
           : {}),
+        ...(this.#userDigest === undefined
+          ? {}
+          : { userDigest: this.#userDigest }),
       };
       this.#storage.setItem(this.#storageKey, JSON.stringify(record));
       this.#lastPersistedAt = now;
@@ -397,6 +435,7 @@ export class SessionManager {
       const logicalEndAt = this.logicalEndAt(now);
       hooks?.beforeRotate?.({ previousId, logicalEndAt, now });
       this.#id = this.#createSessionId();
+      this.#userDigest = this.#currentUserDigest;
       this.#attribution = this.#includeAttribution
         ? this.#resolveInitialAttribution?.()
         : undefined;

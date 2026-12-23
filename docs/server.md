@@ -5,7 +5,9 @@
 ## Collect 边界
 
 ```ts
-import { parseCollectRequest } from "@tracera/protocol";
+import { parseCollectRequestTolerant } from "@tracera/protocol";
+// 两个函数的完整实现见 examples/custom-server/src/index.ts
+import { createDeliveryReceipt, readCollectBody } from "./collect-helpers";
 
 async function collect(request: Request): Promise<Response> {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") {
@@ -13,8 +15,11 @@ async function collect(request: Request): Promise<Response> {
   }
   const principal = await authenticateWithYourOwnPolicy(request.headers);
   if (!principal) return new Response(null, { status: 401 });
-  const report = parseCollectRequest(await request.json());
-  await durableAccept(principal, report);
+  // 有上限地解压 gzip；超限返回 413，未知编码返回 415
+  const report = parseCollectRequestTolerant(await readCollectBody(request));
+  // 持久化 report.events，返回其中已经接收过的 Event ID
+  const duplicateEventIds = await durableAccept(principal, report);
+  const deliveryReceipt = createDeliveryReceipt(report, duplicateEventIds);
   return Response.json({
     success: true,
     message: "",
@@ -34,6 +39,7 @@ async function collect(request: Request): Promise<Response> {
         ignoredHttpUrlPrefixes: [],
       },
       pluginControls: {},
+      ...(deliveryReceipt ? { deliveryReceipt } : {}),
     },
     timestamp: Date.now(),
     requestId: crypto.randomUUID(),
@@ -41,11 +47,24 @@ async function collect(request: Request): Promise<Response> {
 }
 ```
 
+Browser、iOS 与 Android 会对较大的批次使用 `Content-Encoding: gzip`，服务端必须支持。压缩前与解压后的 Body 都以 240 KiB（`TRACERA_PROTOCOL_LIMITS.collectBytes`）为上限，并且必须边解压边计数；先完整解压再检查大小，会让很小的请求占满内存。
+
+使用 `parseCollectRequestTolerant` 接收批次：Envelope 错误时拒绝整个请求，单个未知或无效的事件分别进入 `skippedUnsupportedEvents` 与 `rejectedInvalidEvents`，其余事件照常接收。用严格的 `parseCollectRequest` 接收，会因一个事件丢掉整批。
+
+1.0 的枚举与字段是封闭集合。新增枚举值或字段时，先升级服务端，再发布使用它们的 SDK。
+
 在分配无界状态前执行导出的 Body/Event/Plugin 限制。校验时间戳窗口与唯一 Event ID。使用自身认证策略解析 Project Identity，并按 Project 与 Network Origin 限流。`x-tracera-access-key` 只是 Tracera 默认值；兼容 Custom Server 可以配置 SDK 最终 Header Hook，改用 Bearer 或其他有界 Header。Custom Server 可以省略成功响应 Body；Browser Core 会继续使用最后一个有效且未过期的策略，或本地/默认配置。存在 Body 时，必须使用包含 `result.collectionPolicy` 与 `result.pluginControls` 的严格成功 Envelope。SDK 不把拒绝解释为送达状态；真实 Status 与 Envelope 对运维人员、Proxy 与人工诊断仍有价值。
 
 如果没有插件使用 Control，`202` 空 Body 足以满足 SDK 互操作。实现 PageSpy Control 时，返回上述严格 Envelope。任何 Ingest ID 都应由服务端生成，并把服务端 Outbox Retry、Idempotency 与 Reconciliation 留在公共请求之外。
 
-原生持久请求是空响应规则的显式例外。存在 `delivery` 时，返回 Schema Version 1 的 `deliveryReceipt` 前，必须持久化或幂等识别每个已接收 `eventId`。其 `batchId` 必须匹配，ID 必须是请求的唯一子集。没有严格 Receipt 的 HTTP 2xx 是失败原生尝试。Receipt 只表示持久接收，不表示聚合、告警、符号化或展示完成。
+原生持久请求是空响应规则的显式例外。存在 `delivery` 时，返回 Schema Version 1 的 `deliveryReceipt` 前，必须持久化或幂等识别每个已接收 `eventId`。其 `batchId` 必须匹配，ID 必须是请求的唯一子集，并且只出现在一个状态中：
+
+- `acceptedEventIds`：本次已持久化。
+- `duplicateEventIds`：以前已经接收过。
+- `skippedUnsupportedEventIds`：服务端不支持的事件类型。
+- `rejectedInvalidEventIds`：校验失败的事件。
+
+客户端会删除出现在任一状态中的事件，并重试未出现的事件，因此不要列出尚未持久化的 ID。没有严格 Receipt 的 HTTP 2xx 是失败原生尝试。Receipt 只表示持久接收，不表示聚合、告警、符号化或展示完成。
 
 ## Beacon 边界
 

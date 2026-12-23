@@ -3,15 +3,19 @@ set -eu
 
 [ "$(id -u)" -eq 0 ] || { echo 'run as root' >&2; exit 1; }
 mode=${1:-stop}
+stop_service() {
+  # Already uninstalled: nothing to stop, but --purge still has data to remove.
+  if [ -f /etc/systemd/system/tracera-agent.service ]; then systemctl disable --now tracera-agent; fi
+}
 case "$mode" in
-  stop) systemctl disable --now tracera-agent ;;
+  stop) stop_service ;;
   --no-stop)
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet tracera-agent; then
       echo 'tracera-agent is running; stop it explicitly before using --no-stop' >&2
       exit 1
     fi
     ;;
-  --purge) systemctl disable --now tracera-agent ;;
+  --purge) stop_service ;;
   *) echo 'usage: uninstall.sh [--no-stop|--purge]' >&2; exit 2 ;;
 esac
 rm -f /etc/systemd/system/tracera-agent.service /usr/local/bin/tracera-agent

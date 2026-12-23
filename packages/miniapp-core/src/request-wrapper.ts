@@ -128,6 +128,7 @@ export function createMiniAppRequestWrapper(
 ): <T extends MiniAppRequest>(requestFn: T) => T {
   let activeChecks = 0;
   const monotonicNow = input.nowMonotonic ?? input.now;
+  const settle = () => ({ monotonic: monotonicNow(), wall: input.now() });
   const captureContextFn =
     input.captureContext ?? (() => input.client!.captureContext());
   const shouldCaptureHttpFn =
@@ -146,6 +147,8 @@ export function createMiniAppRequestWrapper(
       url: string;
       method: string;
       startedAt: number;
+      /** Taken when the host settles, before any business callback or hook runs. */
+      settledAt: Readonly<{ monotonic: number; wall: number }>;
       frozenContext: RuntimeContextSnapshot;
       result: MiniAppRequestResult;
       requestHeader?: Record<string, unknown>;
@@ -204,9 +207,9 @@ export function createMiniAppRequestWrapper(
       url: fact.url,
       method: fact.method,
       status,
-      durationMs: Math.max(0, Math.round(monotonicNow() - fact.startedAt)),
+      durationMs: Math.max(0, Math.round(fact.settledAt.monotonic - fact.startedAt)),
       transportState: fact.transportState,
-      occurredAt: input.now(),
+      occurredAt: fact.settledAt.wall,
       context: fact.frozenContext,
       allowedAtStart: fact.allowedAtStart,
       ...classification,
@@ -285,6 +288,7 @@ export function createMiniAppRequestWrapper(
           const observed = (returned as Promise<unknown>).then(
             (resolved) => {
               try {
+                const settledAt = settle();
                 if (
                   Array.isArray(resolved) &&
                   resolved.length === 2 &&
@@ -301,6 +305,7 @@ export function createMiniAppRequestWrapper(
                       url,
                       method,
                       startedAt,
+                      settledAt,
                       transportState: classifyFailureTransportState(tupleError),
                       frozenContext,
                       result:
@@ -314,6 +319,7 @@ export function createMiniAppRequestWrapper(
                       url,
                       method,
                       startedAt,
+                      settledAt,
                       transportState: "completed",
                       frozenContext,
                       result:
@@ -328,6 +334,7 @@ export function createMiniAppRequestWrapper(
                     url,
                     method,
                     startedAt,
+                    settledAt,
                     transportState: "completed",
                     frozenContext,
                     result:
@@ -344,10 +351,12 @@ export function createMiniAppRequestWrapper(
             },
             (error) => {
               try {
+                const settledAt = settle();
                 schedule({
                   url,
                   method,
                   startedAt,
+                  settledAt,
                   transportState: classifyFailureTransportState(error),
                   frozenContext,
                   result:
@@ -372,6 +381,7 @@ export function createMiniAppRequestWrapper(
       return requestFn.call(this ?? input.api, {
         ...requestOptions,
         success(this: unknown, result: MiniAppRequestResult) {
+          const settledAt = settle();
           try {
             return typeof success === "function"
               ? success.call(this, result)
@@ -381,6 +391,7 @@ export function createMiniAppRequestWrapper(
               url,
               method,
               startedAt,
+              settledAt,
               transportState: "completed",
               frozenContext,
               result: result && typeof result === "object" ? result : {},
@@ -389,6 +400,7 @@ export function createMiniAppRequestWrapper(
           }
         },
         fail(this: unknown, result: MiniAppRequestResult) {
+          const settledAt = settle();
           try {
             return typeof fail === "function"
               ? fail.call(this, result)
@@ -398,6 +410,7 @@ export function createMiniAppRequestWrapper(
               url,
               method,
               startedAt,
+              settledAt,
               transportState: classifyFailureTransportState(result),
               frozenContext,
               result: result && typeof result === "object" ? result : {},

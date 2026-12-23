@@ -27,7 +27,7 @@ public struct TraceraBreadcrumb: Codable, Sendable, Equatable {
     public init(timestamp: Int64 = TraceraClock.now, category: String, message: String, level: String? = nil, data: [String: TraceraJSONValue]? = nil) {
         self.timestamp = timestamp
         self.category = category
-        self.message = String(message.prefix(300))
+        self.message = message.traceraPrefix(300)
         self.level = level
         self.data = data
     }
@@ -258,7 +258,15 @@ public final class TraceraClient: @unchecked Sendable {
     private let storageRoot: URL
     private let crashSidecarFile: URL
     private let breadcrumbsFile: URL
+    private let previousCrashSidecarFile: URL
+    private let previousBreadcrumbsFile: URL
+    private let pendingCrashFile: URL
+    private let pendingExceptionFile: URL
     private let initialBinaryImages: [TraceraNativeBinaryImage]
+    private let processBuild: TraceraBuildIdentity?
+    private let crashHandlerLock = NSLock()
+    private var crashHandlersInstalled = false
+    private var crashRecoveryPending: Bool
     private var crashReportId = "crash-\(UUID().uuidString.lowercased())"
     private var sessionId = "session-\(UUID().uuidString.lowercased())"
     private var sessionStartedAt = TraceraClock.now
@@ -266,6 +274,7 @@ public final class TraceraClient: @unchecked Sendable {
     private var lastSessionPersistAt: Int64 = 0
     private var sessionFile: URL?
     private var rotatingSession = false
+    private var pendingUser: (id: String?, name: String?)?
     private var detailSessionSampleRate = 1.0
     private var detailSessionSelected = true
     private var userId: String?
@@ -280,6 +289,8 @@ public final class TraceraClient: @unchecked Sendable {
     private var errorRateWindowByKey: [String: [Int64]] = [:]
     private var errorRateGlobalWindow: [Int64] = []
     private var flushing = false
+    private var delivery: Task<TraceraDurableCollectSuccess, Error>?
+    private var retryNotBefore: Int64 = 0
     private var flushWaiters: [CheckedContinuation<Void, Never>] = []
     private var cleanups: [() -> Void] = []
     private var hangMonitor: TraceraHangMonitor?
@@ -300,9 +311,9 @@ public final class TraceraClient: @unchecked Sendable {
         }
         normalizedServerURL = canonicalServerURL
         if case let .tracera(accessKey) = options.authentication {
-            guard accessKey == accessKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard accessKey.isTraceraTrimmed,
                   !accessKey.isEmpty,
-                  accessKey.count <= 256,
+                  accessKey.traceraLength <= 256,
                   !accessKey.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else {
                 throw TraceraProtocolError.invalid("accessKey")
             }
@@ -329,7 +340,7 @@ public final class TraceraClient: @unchecked Sendable {
         localLocks = locks
         localIgnoredPageURLPrefixes = pagePrefixes.sorted()
         localIgnoredHTTPURLPrefixes = prefixes.compactMap(Self.sanitize).sorted()
-        localIgnoredErrorPatterns = (options.collection.ignoredErrorPatterns ?? []).prefix(64).map { String($0.prefix(200)) }
+        localIgnoredErrorPatterns = (options.collection.ignoredErrorPatterns ?? []).prefix(64).map { $0.traceraPrefix(200) }
         try Self.activeLock.withLock {
             guard Self.activeClient == nil, !Self.initializationInProgress else {
                 throw TraceraProtocolError.invalid("activeClient")
@@ -344,12 +355,19 @@ public final class TraceraClient: @unchecked Sendable {
         }
         self.options = options
         optedOut = options.initialOptOut
+        crashRecoveryPending = options.enableCrashIntegration
         device = Self.deviceSnapshot()
         let root = try options.outboxDirectory ?? Self.defaultOutboxDirectory()
         storageRoot = root
         crashSidecarFile = root.appendingPathComponent("crash-sidecar.json")
         breadcrumbsFile = root.appendingPathComponent("breadcrumbs.json")
-        initialBinaryImages = Self.collectBinaryImages()
+        previousCrashSidecarFile = root.appendingPathComponent("previous-crash-sidecar.json")
+        previousBreadcrumbsFile = root.appendingPathComponent("previous-breadcrumbs.json")
+        pendingCrashFile = root.appendingPathComponent("pending-crash.bin")
+        pendingExceptionFile = root.appendingPathComponent("pending-exception.bin")
+        let images = Self.collectBinaryImages()
+        initialBinaryImages = images
+        processBuild = Self.resolveBuild(options: options, images: images)
         try Self.protectStorageDirectory(root)
         outbox = try TraceraOutbox(directory: root.appendingPathComponent("outbox", isDirectory: true))
         clientId = options.initialOptOut ? "client-\(UUID().uuidString.lowercased())" : try Self.loadClientId(directory: root)
@@ -402,6 +420,19 @@ public final class TraceraClient: @unchecked Sendable {
         }
         registrationCompleted = true
 
+        tracera_crash_set_report_id(crashReportId)
+        if options.enableCrashIntegration {
+            // Before anything in this run can overwrite the evidence of the previous one.
+            setAsidePreviousRun()
+            updateCrashHandlers()
+            cleanups.append { [weak self] in self?.updateCrashHandlers() }
+        }
+        if !options.initialOptOut {
+            scheduleCrashRecovery()
+            schedulePersistBreadcrumbs([])
+            schedulePersistCrashSidecar()
+        }
+
         if options.enableLifecycleIntegration {
             if let cleanup = TraceraLifecycleIntegration.start(client: self) {
                 cleanups.append(cleanup)
@@ -413,50 +444,6 @@ public final class TraceraClient: @unchecked Sendable {
             }
         }
 
-        if options.enableCrashIntegration {
-            let crashPath = root.appendingPathComponent("pending-crash.bin").path
-            let crashInstalled = tracera_crash_install(crashPath) == 0
-            if crashInstalled {
-                cleanups.append { tracera_crash_uninstall() }
-            } else {
-                recordDiagnostic("CRASH_HANDLER_INSTALL_FAILED")
-            }
-            let exceptionPath = root.appendingPathComponent("pending-exception.bin").path
-            let exceptionInstalled = tracera_exception_install(exceptionPath) == 0
-            if exceptionInstalled {
-                cleanups.append { tracera_exception_uninstall() }
-            } else {
-                recordDiagnostic("EXCEPTION_HANDLER_INSTALL_FAILED")
-            }
-            let currentCrashId = lock.withLock { crashReportId }
-            tracera_crash_set_report_id(currentCrashId)
-            if !options.initialOptOut {
-                let freshSidecar = buildCrashSidecarSnapshot()
-                storageQueue.async { [weak self] in
-                    guard let self else { return }
-                    guard !self.lock.withLock({ self.closed || self.optedOut }) else { return }
-                    let previousSidecar = Self.loadCrashSidecar(file: self.crashSidecarFile)
-                    if crashInstalled {
-                        self.recoverPreviousCrashOnStorageQueue(sidecar: previousSidecar)
-                    }
-                    if exceptionInstalled {
-                        self.recoverPreviousExceptionOnStorageQueue(sidecar: previousSidecar)
-                    }
-                    let currentBreadcrumbs = self.lock.withLock { self.breadcrumbs }
-                    self.schedulePersistBreadcrumbs(currentBreadcrumbs)
-                    if !self.lock.withLock({ self.closed || self.optedOut }) {
-                        Self.writeCrashSidecar(freshSidecar, to: self.crashSidecarFile)
-                    }
-                }
-            }
-        } else {
-            let currentCrashId = lock.withLock { crashReportId }
-            tracera_crash_set_report_id(currentCrashId)
-            if !options.initialOptOut {
-                schedulePersistBreadcrumbs([])
-                schedulePersistCrashSidecar()
-            }
-        }
         if options.enableHangIntegration {
             let monitor = TraceraHangMonitor(snapshotCallback: { [weak self] snapshot in
                 self?.captureNativeFailure(
@@ -495,11 +482,11 @@ public final class TraceraClient: @unchecked Sendable {
     public func capture(error: Error, attributes: [String: TraceraJSONValue]? = nil, fingerprint: [String]? = nil) -> String? {
         var data: [String: TraceraJSONValue] = [
             "severity": .string("error"),
-            "errorName": .string(String(describing: type(of: error))),
-            "message": .string(String(describing: error)),
+            "errorName": .string(String(describing: type(of: error)).traceraPrefix(160)),
+            "message": .string(String(describing: error).traceraPrefix(2_000)),
         ]
         if let fingerprint, !fingerprint.isEmpty {
-            data["fingerprint"] = .array(fingerprint.prefix(8).map { .string(String($0.prefix(160))) })
+            data["fingerprint"] = .array(fingerprint.prefix(8).map { .string($0.traceraPrefix(160)) })
         }
         return capture(type: "error", name: "handled", data: data, attributes: attributes)
     }
@@ -507,7 +494,12 @@ public final class TraceraClient: @unchecked Sendable {
     public func addBreadcrumb(category: String, message: String, level: String? = "info", data: [String: TraceraJSONValue]? = nil) {
         let validCategory = ["navigation", "click", "http", "console", "lifecycle", "custom"].contains(category) ? category : "custom"
         let validLevel = level.flatMap { ["info", "warning", "error"].contains($0) ? $0 : nil }
-        let crumb = TraceraBreadcrumb(category: validCategory, message: message, level: validLevel, data: data)
+        var acceptedData = data
+        if let data, !TraceraProtocolValidator.acceptsBreadcrumbData(data) {
+            acceptedData = nil
+            recordDiagnostic("BREADCRUMB_DATA_DROPPED")
+        }
+        let crumb = TraceraBreadcrumb(category: validCategory, message: message, level: validLevel, data: acceptedData)
         let snapshot: [TraceraBreadcrumb]? = lock.withLock {
             guard !closed, !optedOut else { return nil }
             breadcrumbs.append(crumb)
@@ -521,19 +513,37 @@ public final class TraceraClient: @unchecked Sendable {
         }
     }
 
+    /// Stops capture and delivery at once and deletes everything not yet delivered: queued
+    /// events, breadcrumbs and pending crash evidence. A batch the collector already
+    /// received cannot be recalled.
     public func optOut() {
-        let shouldClearDisk: Bool = lock.withLock {
-            guard !closed else { return false }
-            let wasOptedOut = optedOut
+        let inFlight: Task<TraceraDurableCollectSuccess, Error>? = lock.withLock {
+            guard !closed else { return nil }
             optedOut = true
+            crashRecoveryPending = false
             breadcrumbs.removeAll()
-            return !wasOptedOut
+            defer { delivery = nil }
+            return delivery
         }
-        if shouldClearDisk {
-            let file = breadcrumbsFile
-            breadcrumbQueue.async {
-                try? FileManager.default.removeItem(at: file)
+        guard !lock.withLock({ closed }) else { return }
+        inFlight?.cancel()
+        updateCrashHandlers()
+        let manager = FileManager.default
+        crashHandlerLock.withLock {
+            // Handlers that a concurrent optIn() has just installed own these files again.
+            guard !crashHandlersInstalled else { return }
+            try? manager.removeItem(at: pendingCrashFile)
+            try? manager.removeItem(at: pendingExceptionFile)
+        }
+        let file = breadcrumbsFile
+        breadcrumbQueue.async { try? manager.removeItem(at: file) }
+        storageQueue.async { [weak self] in
+            guard let self else { return }
+            for evidence in [self.crashSidecarFile, self.previousCrashSidecarFile, self.previousBreadcrumbsFile] {
+                try? manager.removeItem(at: evidence)
             }
+            do { try self.outbox.clear() }
+            catch { self.recordDiagnostic("OUTBOX_CLEAR_FAILED", message: String(describing: error)) }
         }
     }
 
@@ -550,6 +560,8 @@ public final class TraceraClient: @unchecked Sendable {
             return true
         }
         if shouldPersist {
+            updateCrashHandlers()
+            scheduleCrashRecovery()
             schedulePersistBreadcrumbs([])
             schedulePersistCrashSidecar()
         }
@@ -576,6 +588,10 @@ public final class TraceraClient: @unchecked Sendable {
         let normalizedName = normalizedId == nil ? nil : name
         let action: (updated: Bool, shouldRotate: Bool) = lock.withLock {
             guard !closed else { return (false, false) }
+            if rotatingSession {
+                pendingUser = (normalizedId, normalizedName)
+                return (false, false)
+            }
             let previousId = userId
             let isLogout = previousId != nil && normalizedId == nil
             let isSwitch = previousId != nil && normalizedId != nil && previousId != normalizedId
@@ -587,14 +603,7 @@ public final class TraceraClient: @unchecked Sendable {
             return (true, false)
         }
         if action.shouldRotate {
-            rotateSession(at: TraceraClock.now) { [weak self] in
-                guard let self else { return }
-                self.userId = normalizedId
-                self.userName = normalizedName
-                self.breadcrumbs.removeAll()
-                self.errorRateWindowByKey.removeAll()
-                self.errorRateGlobalWindow.removeAll()
-            }
+            rotateSession(at: TraceraClock.now, switchingTo: (normalizedId, normalizedName))
             if !lock.withLock({ optedOut }) {
                 schedulePersistBreadcrumbs([])
             }
@@ -608,9 +617,9 @@ public final class TraceraClient: @unchecked Sendable {
         var data: [String: TraceraJSONValue] = [
             "severity": .string("error"),
             "errorName": .string(errorName),
-            "message": .string(String(message.prefix(2_000))),
+            "message": .string(message.traceraPrefix(2_000)),
         ]
-        if let stack { data["stack"] = .string(String(stack.prefix(16_000))) }
+        if let stack { data["stack"] = .string(stack.traceraPrefix(16_000)) }
         return capture(type: "error", name: name, data: data, attributes: ["correlationId": .string(correlationId)])
     }
 
@@ -638,9 +647,11 @@ public final class TraceraClient: @unchecked Sendable {
             .lowercased()
         let updated = lock.withLock { () -> Bool in
             guard !closed else { return false }
-            networkType = normalized.flatMap { value in
-                value.isEmpty || value.count > 80 ? nil : value
+            let next = normalized.flatMap { value in
+                value.isEmpty || value.traceraLength > 80 ? nil : value
             }
+            guard next != networkType else { return false }
+            networkType = next
             return true
         }
         if updated {
@@ -653,7 +664,7 @@ public final class TraceraClient: @unchecked Sendable {
     }
 
     public func beginHTTPRequest(url: URL, method: String = "GET", at: Int64 = TraceraClock.now) -> TraceraNetworkSpan? {
-        ensureSession(at: TraceraClock.now)
+        ensureSession()
         let collection = effectiveCollection(at: at)
         let collector = Self.sanitize(url: normalizedServerURL)!
         guard collection.networkEnabled, collection.state.detailSessionSelected, let sanitized = Self.sanitize(url: url), !Self.isSameOrChildURL(sanitized, of: collector), !collection.ignoredHTTPURLPrefixes.contains(where: sanitized.hasPrefix) else { return nil }
@@ -663,7 +674,7 @@ public final class TraceraClient: @unchecked Sendable {
                 url: sanitized,
                 method: method.uppercased(),
                 startedAt: at,
-                context: TraceraEventContext(clientId: clientId, sessionId: sessionId, userId: userId, userName: userName, environment: options.environment, appVersion: options.appVersion ?? resolvedBuild()?.applicationVersion, networkType: networkType, tags: tags.isEmpty ? nil : tags, collectionPolicy: collection.state, build: resolvedBuild()),
+                context: TraceraEventContext(clientId: clientId, sessionId: sessionId, userId: userId, userName: userName, environment: options.environment, appVersion: options.appVersion ?? processBuild?.applicationVersion, networkType: networkType, tags: tags.isEmpty ? nil : tags, collectionPolicy: collection.state, build: processBuild),
                 viewId: view?.id,
                 route: view?.name,
                 pageIdentity: view?.pageIdentity
@@ -720,7 +731,7 @@ public final class TraceraClient: @unchecked Sendable {
     public func appForeground(at: Int64 = TraceraClock.now) -> String? {
         guard lock.withLock({ !closed }) else { return nil }
         hangMonitor?.resume()
-        ensureSession(at: TraceraClock.now)
+        ensureSession()
         lock.withLock { if view?.visibleStartedAt == nil { view?.visibleStartedAt = at } }
         addBreadcrumb(category: "lifecycle", message: "app_foreground", level: "info")
         return capture(type: "lifecycle", name: "app_foreground", data: ["reason": .string("platform")], at: at, useCurrentView: false)
@@ -730,7 +741,7 @@ public final class TraceraClient: @unchecked Sendable {
     public func appBackground(at: Int64 = TraceraClock.now) -> String? {
         guard lock.withLock({ !closed }) else { return nil }
         hangMonitor?.pause()
-        ensureSession(at: TraceraClock.now)
+        ensureSession()
         lock.withLock {
             if let startedAt = view?.visibleStartedAt {
                 view?.visibleDurationMs += max(0, at - startedAt)
@@ -764,7 +775,7 @@ public final class TraceraClient: @unchecked Sendable {
     @discardableResult
     public func screenView(_ route: String, name: String? = nil, at: Int64 = TraceraClock.now) -> String? {
         guard lock.withLock({ !closed }) else { return nil }
-        ensureSession(at: TraceraClock.now)
+        ensureSession()
         _ = screenEnd(reason: "navigation", at: at)
         let identifier = "view-\(UUID().uuidString.lowercased())"
         let normalizedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -778,7 +789,7 @@ public final class TraceraClient: @unchecked Sendable {
 
     @discardableResult
     public func screenEnd(reason: String = "navigation", at: Int64 = TraceraClock.now) -> String? {
-        if !lock.withLock({ rotatingSession }) { ensureSession(at: TraceraClock.now) }
+        if !lock.withLock({ rotatingSession }) { ensureSession() }
         let current: TraceraViewState? = lock.withLock {
             guard !closed else { return nil }
             guard var current = view else { return nil }
@@ -839,10 +850,11 @@ public final class TraceraClient: @unchecked Sendable {
 
     private func performFlush() async {
         await drainStorageQueue()
+        guard TraceraClock.elapsed >= lock.withLock({ retryNotBefore }) else { return }
         let deadline = TraceraClock.now + 15_000
         var sentBatches = 0
         while sentBatches < 200, TraceraClock.now <= deadline {
-            if lock.withLock({ closed }) { return }
+            if lock.withLock({ closed || optedOut }) { return }
             await drainStorageQueue()
             let due: [TraceraOutboxItem]
             do {
@@ -913,21 +925,35 @@ public final class TraceraClient: @unchecked Sendable {
                 delivery: TraceraDurableDelivery(batchId: batchId, eventIds: eventIds),
                 extensions: options.requestExtensions
             )
+            // Started under the lock, so that optOut() either prevents this request or cancels it.
+            let request = lock.withLock { () -> Task<TraceraDurableCollectSuccess, Error>? in
+                guard !optedOut else { return nil }
+                let sender = self.transport
+                let task = Task { try await sender.send(envelope: envelope) }
+                delivery = task
+                return task
+            }
+            guard let request else { return }
             do {
-                let response = try await transport.send(envelope: envelope)
-                applyRemoteCollectionPolicy(response.collectionPolicy)
+                let response = try await request.value
                 let terminal = response.receipt.terminalEventIds
                 try outbox.acknowledge(eventIds: terminal)
+                for code in response.diagnostics { recordDiagnostic(code) }
+                if let policy = response.collectionPolicy { applyRemoteCollectionPolicy(policy) }
                 let remaining = eventIdSet.subtracting(terminal)
                 if !remaining.isEmpty { try outbox.deferRetry(eventIds: remaining) }
                 sentBatches += 1
             } catch {
+                if lock.withLock({ optedOut }) { return }
                 let isTerminal = (error as? TraceraTransportError)?.isTerminalSchemaRejection ?? false
+                let retryAfterMs = (error as? TraceraTransportError)?.retryAfterMs ?? 0
                 do {
                     if isTerminal {
                         try outbox.markFailed(eventIds: eventIdSet)
                     } else {
-                        try outbox.deferRetry(eventIds: eventIdSet)
+                        // The collector asked this client to wait, not just this batch.
+                        if retryAfterMs > 0 { lock.withLock { retryNotBefore = TraceraClock.elapsed + retryAfterMs } }
+                        try outbox.deferRetry(eventIds: eventIdSet, retryAfterMs: retryAfterMs)
                     }
                 } catch {
                     recordDiagnostic("OUTBOX_RETRY_FAILED", message: String(describing: error))
@@ -1015,11 +1041,11 @@ public final class TraceraClient: @unchecked Sendable {
             userId: userId,
             userName: userName,
             environment: options.environment,
-            appVersion: options.appVersion ?? resolvedBuild()?.applicationVersion,
+            appVersion: options.appVersion ?? processBuild?.applicationVersion,
             networkType: networkType,
             tags: tags.isEmpty ? nil : tags,
             collectionPolicy: effectiveCollection(at: TraceraClock.now).state,
-            build: resolvedBuild()
+            build: processBuild
         )
         let event = TraceraEvent(type: "custom", name: "configuration_check", data: [:])
         let envelope = TraceraCollectEnvelope(
@@ -1054,7 +1080,7 @@ public final class TraceraClient: @unchecked Sendable {
 
     private func capture(type: String, name: String, data: [String: TraceraJSONValue], attributes: [String: TraceraJSONValue]? = nil, at: Int64 = TraceraClock.now, frozenView: (String, String, TraceraPageIdentity?)? = nil, frozenContext: TraceraEventContext? = nil, useCurrentView: Bool = true) -> String? {
         guard lock.withLock({ !closed && !optedOut }) else { return nil }
-        if !lock.withLock({ rotatingSession }) { ensureSession(at: TraceraClock.now) }
+        if !lock.withLock({ rotatingSession }) { ensureSession() }
         let collection = effectiveCollection(at: at)
         if (type == "view" || type == "performance") && !collection.basePerformanceEnabled { return nil }
         if type == "network" && !collection.networkEnabled { return nil }
@@ -1087,7 +1113,7 @@ public final class TraceraClient: @unchecked Sendable {
         }
         let snapshot = lock.withLock { () -> (TraceraEventContext, (String, String, TraceraPageIdentity?)?)? in
             guard !closed && !optedOut else { return nil }
-            let context = frozenContext ?? TraceraEventContext(clientId: clientId, sessionId: sessionId, userId: userId, userName: userName, environment: options.environment, appVersion: options.appVersion ?? resolvedBuild()?.applicationVersion, networkType: networkType, tags: tags.isEmpty ? nil : tags, collectionPolicy: collection.state, build: resolvedBuild())
+            let context = frozenContext ?? TraceraEventContext(clientId: clientId, sessionId: sessionId, userId: userId, userName: userName, environment: options.environment, appVersion: options.appVersion ?? processBuild?.applicationVersion, networkType: networkType, tags: tags.isEmpty ? nil : tags, collectionPolicy: collection.state, build: processBuild)
             let current = frozenView ?? (useCurrentView ? view.map { ($0.id, $0.name, $0.pageIdentity) } : nil)
             return (context, current)
         }
@@ -1124,16 +1150,19 @@ public final class TraceraClient: @unchecked Sendable {
             }
             event = transformed
         }
+        let critical = type == "error" && ["native_crash", "anr", "app_hang"].contains(name)
+        if critical { event = Self.fitNativeFailure(event) }
         do {
             let resolvedAppVersion = snapshot.0.appVersion ?? snapshot.0.build?.applicationVersion
             let meta = TraceraCollectMeta(sentAt: at, sdkName: "tracera-apple", sdkVersion: TRACERA_APPLE_SDK_VERSION, runtimePlatform: "ios", framework: options.framework, sessionId: snapshot.0.sessionId, clientId: snapshot.0.clientId, userId: snapshot.0.userId, userName: snapshot.0.userName, environment: snapshot.0.environment, appVersion: resolvedAppVersion, deviceType: device.type, deviceModel: device.model, os: device.os, networkType: snapshot.0.networkType, screenWidth: device.screenWidth, screenHeight: device.screenHeight, tags: snapshot.0.tags, collectionPolicy: snapshot.0.collectionPolicy, build: snapshot.0.build)
             try TraceraProtocolValidator.validateCollect(data: JSONEncoder().encode(TraceraCollectEnvelope(meta: meta, events: [event], delivery: nil)))
-            let critical = type == "error" && ["native_crash", "anr", "app_hang"].contains(name)
             let capturedContext = snapshot.0
+            let capturedEvent = event
             storageQueue.async { [weak self] in
-                guard let self else { return }
+                // Captured before optOut(), but only stored after its cleanup.
+                guard let self, !self.lock.withLock({ self.optedOut }) else { return }
                 do {
-                    let kept = try self.outbox.enqueue(event, context: capturedContext, critical: critical, now: at)
+                    let kept = try self.outbox.enqueue(capturedEvent, context: capturedContext, critical: critical, now: at)
                     if !kept {
                         self.recordDiagnostic("OUTBOX_DROPPED")
                     }
@@ -1164,15 +1193,15 @@ public final class TraceraClient: @unchecked Sendable {
             "id": .string("main"),
             "name": .string("main"),
             "crashed": .bool(true),
-            "stack": .string(String(stack.prefix(32_000))),
+            "stack": .string(stack.traceraPrefix(32_000)),
         ]
         if !frames.isEmpty {
             thread["frames"] = .array(frames.prefix(128).map { .object($0) })
         }
         var data: [String: TraceraJSONValue] = [
             "severity": .string(name == "native_crash" ? "fatal" : "error"),
-            "errorName": .string(errorName),
-            "message": .string(message),
+            "errorName": .string(errorName.traceraPrefix(160).traceraTrimmed),
+            "message": .string(message.traceraPrefix(2_000)),
             "mechanism": .string(mechanism),
             "crashedThreadId": .string("main"),
             "threads": .array([.object(thread)]),
@@ -1228,43 +1257,11 @@ public final class TraceraClient: @unchecked Sendable {
         sidecar: TraceraCrashSidecar?
     ) -> Bool {
         guard !lock.withLock({ closed || optedOut }) else { return false }
-        let collection = effectiveCollection(at: occurredAt)
-        let fallbackContext = lock.withLock {
-            TraceraEventContext(
-                clientId: clientId,
-                sessionId: sessionId,
-                userId: userId,
-                userName: userName,
-                environment: options.environment,
-                appVersion: options.appVersion ?? resolvedBuild()?.applicationVersion,
-                networkType: networkType,
-                tags: tags.isEmpty ? nil : tags,
-                collectionPolicy: collection.state,
-                build: resolvedBuild()
-            )
+        let frozenContext = previousRunContext(sidecar: sidecar, policy: effectiveCollection(at: occurredAt).state)
+        // Load addresses of this process say nothing about the previous one.
+        let binaryImages = sidecar.flatMap { $0.binaryImages ?? $0.build?.binaryImages } ?? initialBinaryImages.map {
+            TraceraNativeBinaryImage(imageId: $0.imageId, arch: $0.arch, abi: $0.abi, name: $0.name, sizeBytes: $0.sizeBytes, uuid: $0.uuid, buildId: $0.buildId)
         }
-        let crashBuild = sidecar?.build ?? fallbackContext.build ?? TraceraBuildIdentity(
-            applicationId: Bundle.main.bundleIdentifier ?? "io.tracera.apple",
-            applicationVersion: sidecar?.appVersion ?? "0",
-            buildNumber: "0",
-            debugArtifactId: options.debugArtifactId,
-            nativeArchitecture: Self.nativeArchitecture,
-            imageIds: Self.mainImageId.map { [$0] },
-            binaryImages: initialBinaryImages.first.map { [$0] }
-        )
-        let frozenContext = TraceraEventContext(
-            clientId: sidecar?.clientId ?? fallbackContext.clientId,
-            sessionId: sidecar?.sessionId ?? fallbackContext.sessionId,
-            userId: sidecar?.userId ?? fallbackContext.userId,
-            userName: sidecar?.userName ?? fallbackContext.userName,
-            environment: sidecar?.environment ?? fallbackContext.environment,
-            appVersion: sidecar?.appVersion ?? crashBuild.applicationVersion,
-            networkType: sidecar?.networkType ?? fallbackContext.networkType,
-            tags: sidecar?.tags ?? fallbackContext.tags,
-            collectionPolicy: sidecar?.collectionPolicy ?? fallbackContext.collectionPolicy,
-            build: crashBuild
-        )
-        let binaryImages = sidecar?.binaryImages ?? crashBuild.binaryImages ?? initialBinaryImages
         var data = buildNativeFailureEvent(
             name: "native_crash",
             errorName: errorName,
@@ -1276,9 +1273,11 @@ public final class TraceraClient: @unchecked Sendable {
             binaryImages: binaryImages.isEmpty ? nil : binaryImages,
             occurredAt: occurredAt
         )
-        let persistedCrumbs = Self.loadBreadcrumbs(file: breadcrumbsFile)
-        if !persistedCrumbs.isEmpty {
-            data["breadcrumbs"] = .array(persistedCrumbs.map { $0.toJSONValue() })
+        if sidecar != nil {
+            let persistedCrumbs = Self.loadBreadcrumbs(file: previousBreadcrumbsFile)
+            if !persistedCrumbs.isEmpty {
+                data["breadcrumbs"] = .array(persistedCrumbs.map { $0.toJSONValue() })
+            }
         }
         var event = TraceraEvent(
             timestamp: occurredAt,
@@ -1302,6 +1301,7 @@ public final class TraceraClient: @unchecked Sendable {
             }
             event = transformed
         }
+        event = Self.fitNativeFailure(event)
         do {
             let meta = TraceraCollectMeta(
                 sentAt: occurredAt,
@@ -1326,16 +1326,177 @@ public final class TraceraClient: @unchecked Sendable {
                 build: frozenContext.build
             )
             try TraceraProtocolValidator.validateCollect(data: JSONEncoder().encode(TraceraCollectEnvelope(meta: meta, events: [event], delivery: nil)))
+        } catch {
+            // An invalid event stays invalid on every later launch.
+            recordDiagnostic("CRASH_RECOVERY_FAILED", message: String(describing: error))
+            return true
+        }
+        do {
             return try outbox.enqueue(event, context: frozenContext, critical: true, now: occurredAt)
         } catch {
+            // Storage may work next time; the evidence is kept.
             recordDiagnostic("CRASH_RECOVERY_FAILED", message: String(describing: error))
             return false
         }
     }
 
-    private func recoverPreviousCrashOnStorageQueue(sidecar: TraceraCrashSidecar?) {
+    /// The identity of the run that failed. Adopted evidence is used as a whole: what it leaves
+    /// empty was empty then, and must not be filled in from the user or tags of this run.
+    private func previousRunContext(sidecar: TraceraCrashSidecar?, policy: TraceraCollectionPolicyState) -> TraceraEventContext {
+        let build = sidecar?.build ?? processBuild ?? TraceraBuildIdentity(
+            applicationId: Bundle.main.bundleIdentifier ?? "io.tracera.apple",
+            applicationVersion: sidecar?.appVersion ?? options.appVersion ?? "0",
+            buildNumber: "0",
+            debugArtifactId: options.debugArtifactId,
+            nativeArchitecture: Self.nativeArchitecture,
+            imageIds: Self.mainImageId.map { [$0] }
+        )
+        guard let sidecar else {
+            return lock.withLock {
+                TraceraEventContext(
+                    clientId: clientId,
+                    sessionId: sessionId,
+                    environment: options.environment,
+                    appVersion: options.appVersion ?? build.applicationVersion,
+                    collectionPolicy: policy,
+                    build: build
+                )
+            }
+        }
+        return TraceraEventContext(
+            clientId: sidecar.clientId,
+            sessionId: sidecar.sessionId,
+            userId: sidecar.userId,
+            userName: sidecar.userName,
+            environment: sidecar.environment,
+            appVersion: sidecar.appVersion ?? build.applicationVersion,
+            networkType: sidecar.networkType,
+            tags: sidecar.tags,
+            collectionPolicy: sidecar.collectionPolicy,
+            build: build
+        )
+    }
+
+    /// Keeps a crash within the event limit by giving up its least useful evidence first.
+    static func fitNativeFailure(_ event: TraceraEvent) -> TraceraEvent {
+        var data = event.data
+        func list(_ value: TraceraJSONValue?) -> [TraceraJSONValue] {
+            if case let .array(items)? = value { return items }
+            return []
+        }
+        func object(_ value: TraceraJSONValue) -> [String: TraceraJSONValue] {
+            if case let .object(fields) = value { return fields }
+            return [:]
+        }
+        func candidate() -> TraceraEvent {
+            TraceraEvent(eventId: event.eventId, timestamp: event.timestamp, type: event.type, name: event.name, viewId: event.viewId, route: event.route, pageIdentity: event.pageIdentity, data: data, attributes: event.attributes)
+        }
+        func fits() -> Bool {
+            // Measured the way the validator measures it.
+            guard let encoded = try? JSONEncoder().encode(candidate()),
+                  let value = try? JSONSerialization.jsonObject(with: encoded),
+                  let normalized = try? JSONSerialization.data(withJSONObject: value) else { return true }
+            return normalized.count <= 64 * 1_024
+        }
+        func cutThreads(stack: Int? = nil, frames: Int? = nil) {
+            data["threads"] = .array(list(data["threads"]).map { thread in
+                var fields = object(thread)
+                if let stack, case let .string(text)? = fields["stack"] { fields["stack"] = .string(text.traceraPrefix(stack)) }
+                if let frames, case let .array(items)? = fields["frames"] { fields["frames"] = .array(Array(items.prefix(frames))) }
+                return .object(fields)
+            })
+        }
+        if case let .array(images)? = data["binaryImages"] {
+            var used = Set<String>()
+            for frame in list(data["threads"]).flatMap({ list(object($0)["frames"]) }) {
+                if case let .string(imageId)? = object(frame)["imageId"] { used.insert(imageId) }
+            }
+            let hits = images.filter { image in
+                if case let .string(imageId)? = object(image)["imageId"] { return used.contains(imageId) }
+                return false
+            }
+            data["binaryImages"] = hits.isEmpty ? nil : .array(hits)
+        }
+        let reductions: [() -> Void] = [
+            { data["breadcrumbs"] = data["breadcrumbs"].map { .array(Array(list($0).suffix(10))) } },
+            { data["breadcrumbs"] = nil },
+            {
+                let threads = list(data["threads"])
+                let crashed = threads.filter { object($0)["crashed"] == TraceraJSONValue.bool(true) }
+                data["threads"] = .array(crashed.isEmpty ? Array(threads.prefix(1)) : crashed)
+            },
+            { cutThreads(stack: 16_000) },
+            { cutThreads(frames: 48) },
+            { cutThreads(stack: 4_000) },
+            { cutThreads(frames: 16) },
+        ]
+        for reduce in reductions {
+            if fits() { break }
+            reduce()
+        }
+        return candidate()
+    }
+
+    /// Brings the process-wide handlers in line with consent and lifetime, whatever order calls arrive in.
+    private func updateCrashHandlers() {
+        crashHandlerLock.withLock {
+            let wanted = options.enableCrashIntegration && !lock.withLock { closed || optedOut }
+            guard wanted != crashHandlersInstalled else { return }
+            crashHandlersInstalled = wanted
+            guard wanted else {
+                tracera_crash_uninstall()
+                tracera_exception_uninstall()
+                return
+            }
+            if tracera_crash_install(pendingCrashFile.path) != 0 { recordDiagnostic("CRASH_HANDLER_INSTALL_FAILED") }
+            if tracera_exception_install(pendingExceptionFile.path) != 0 { recordDiagnostic("EXCEPTION_HANDLER_INSTALL_FAILED") }
+        }
+    }
+
+    private func hasPendingCrashEvidence() -> Bool {
+        [pendingCrashFile, pendingExceptionFile].contains { file in
+            let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber
+            return (size?.int64Value ?? 0) > 0
+        }
+    }
+
+    /// Sets the previous run's evidence aside before anything in this run can overwrite it. If an
+    /// earlier recovery did not finish, the evidence already set aside belongs to the pending crash.
+    private func setAsidePreviousRun() {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: previousCrashSidecarFile.path), hasPendingCrashEvidence() { return }
+        for (current, previous) in [(crashSidecarFile, previousCrashSidecarFile), (breadcrumbsFile, previousBreadcrumbsFile)] {
+            try? manager.removeItem(at: previous)
+            try? manager.moveItem(at: current, to: previous)
+        }
+    }
+
+    private func scheduleCrashRecovery() {
+        let pending = lock.withLock { () -> Bool in
+            defer { crashRecoveryPending = false }
+            return crashRecoveryPending
+        }
+        guard pending else { return }
+        storageQueue.async { [weak self] in
+            guard let self, !self.lock.withLock({ self.closed || self.optedOut }) else { return }
+            let previousSidecar = Self.loadCrashSidecar(file: self.previousCrashSidecarFile)
+            self.recoverPreviousCrashOnStorageQueue(previousSidecar: previousSidecar)
+            self.recoverPreviousExceptionOnStorageQueue(previousSidecar: previousSidecar)
+            if !self.hasPendingCrashEvidence() {
+                try? FileManager.default.removeItem(at: self.previousCrashSidecarFile)
+                try? FileManager.default.removeItem(at: self.previousBreadcrumbsFile)
+            }
+        }
+    }
+
+    private func recoverPreviousCrashOnStorageQueue(previousSidecar: TraceraCrashSidecar?) {
         var record = tracera_crash_record()
-        guard tracera_crash_peek(&record) == 0 else { return }
+        guard crashHandlerLock.withLock({ () -> Bool in
+            let result = tracera_crash_peek(&record)
+            // Written by another version or cut short: it stays unreadable on every later launch.
+            if result == EPROTO { _ = tracera_crash_acknowledge() }
+            return result == 0
+        }) else { return }
 
         let imageId = withUnsafePointer(to: &record.image_id) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: 40) { String(cString: $0) }
@@ -1343,14 +1504,12 @@ public final class TraceraClient: @unchecked Sendable {
         let recordReportId = withUnsafePointer(to: &record.crash_report_id) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: 64) { String(cString: $0) }
         }
-        let resolvedReportId = !recordReportId.isEmpty
-            ? recordReportId
-            : (sidecar?.crashReportId ?? "crash-\(UUID().uuidString.lowercased())")
-
-        let knownImages = sidecar?.binaryImages ?? initialBinaryImages
-        let imageAddressById = Dictionary(uniqueKeysWithValues: knownImages.compactMap { img in
+        let resolvedReportId = !recordReportId.isEmpty ? recordReportId : "crash-\(UUID().uuidString.lowercased())"
+        // Evidence of another run must not describe this crash.
+        let sidecar = previousSidecar?.crashReportId == recordReportId ? previousSidecar : nil
+        let imageAddressById = Dictionary((sidecar?.binaryImages ?? []).compactMap { img in
             img.loadAddress.map { (img.imageId, $0) }
-        })
+        }, uniquingKeysWith: { first, _ in first })
 
         var frames: [[String: TraceraJSONValue]] = []
         let frameCount = min(Int(record.frame_count), Int(TRACERA_CRASH_MAX_FRAMES))
@@ -1409,13 +1568,17 @@ public final class TraceraClient: @unchecked Sendable {
         )
         // Crash-safe recovery: ONLY truncate/unlink pending crash artifact AFTER SQLite WAL COMMIT succeeds.
         if committed {
-            _ = tracera_crash_acknowledge()
+            crashHandlerLock.withLock { _ = tracera_crash_acknowledge() }
         }
     }
 
-    private func recoverPreviousExceptionOnStorageQueue(sidecar: TraceraCrashSidecar?) {
+    private func recoverPreviousExceptionOnStorageQueue(previousSidecar: TraceraCrashSidecar?) {
         var record = tracera_exception_record()
-        guard tracera_exception_peek(&record) == 0 else { return }
+        guard crashHandlerLock.withLock({ () -> Bool in
+            let result = tracera_exception_peek(&record)
+            if result == EPROTO { _ = tracera_exception_acknowledge() }
+            return result == 0
+        }) else { return }
 
         let name = withUnsafePointer(to: &record.name) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: 160) { String(cString: $0) }
@@ -1429,14 +1592,12 @@ public final class TraceraClient: @unchecked Sendable {
         let recordReportId = withUnsafePointer(to: &record.crash_report_id) { pointer in
             pointer.withMemoryRebound(to: CChar.self, capacity: 64) { String(cString: $0) }
         }
-        let resolvedReportId = !recordReportId.isEmpty
-            ? recordReportId
-            : (sidecar?.crashReportId ?? "crash-\(UUID().uuidString.lowercased())")
-
-        let knownImages = sidecar?.binaryImages ?? initialBinaryImages
-        let imageAddressById = Dictionary(uniqueKeysWithValues: knownImages.compactMap { img in
+        let resolvedReportId = !recordReportId.isEmpty ? recordReportId : "crash-\(UUID().uuidString.lowercased())"
+        // Evidence of another run must not describe this crash.
+        let sidecar = previousSidecar?.crashReportId == recordReportId ? previousSidecar : nil
+        let imageAddressById = Dictionary((sidecar?.binaryImages ?? []).compactMap { img in
             img.loadAddress.map { (img.imageId, $0) }
-        })
+        }, uniquingKeysWith: { first, _ in first })
 
         var frames: [[String: TraceraJSONValue]] = []
         let frameCount = min(Int(record.frame_count), Int(TRACERA_CRASH_MAX_FRAMES))
@@ -1484,7 +1645,7 @@ public final class TraceraClient: @unchecked Sendable {
         }
 
         let committed = commitCrashRecoveryOnStorageQueue(
-            errorName: name.isEmpty ? "NSException" : name,
+            errorName: name.traceraTrimmed.isEmpty ? "NSException" : name,
             message: reason.isEmpty ? "Previous process terminated by NSException" : reason,
             mechanism: "ns_exception",
             stack: "NSException \(name): \(reason)",
@@ -1495,7 +1656,7 @@ public final class TraceraClient: @unchecked Sendable {
         )
         // Crash-safe recovery: ONLY truncate/unlink pending exception artifact AFTER SQLite WAL COMMIT succeeds.
         if committed {
-            _ = tracera_exception_acknowledge()
+            crashHandlerLock.withLock { _ = tracera_exception_acknowledge() }
         }
     }
 
@@ -1539,8 +1700,8 @@ public final class TraceraClient: @unchecked Sendable {
         }
     }
 
-    private func resolvedBuild() -> TraceraBuildIdentity? {
-        let primaryBinaryImages = initialBinaryImages.first.map { [$0] }
+    private static func resolveBuild(options: TraceraOptions, images: [TraceraNativeBinaryImage]) -> TraceraBuildIdentity? {
+        let primaryBinaryImages = images.first.map { [$0] }
         if let build = options.build {
             return TraceraBuildIdentity(
                 applicationId: build.applicationId,
@@ -1575,7 +1736,7 @@ public final class TraceraClient: @unchecked Sendable {
     private func buildCrashSidecarSnapshot() -> TraceraCrashSidecar {
         let collection = effectiveCollection(at: TraceraClock.now)
         return lock.withLock {
-            let build = resolvedBuild()
+            let build = processBuild
             return TraceraCrashSidecar(
                 crashReportId: crashReportId,
                 clientId: clientId,
@@ -1629,7 +1790,7 @@ public final class TraceraClient: @unchecked Sendable {
         lock.withLock {
             guard diagnostics[code] != nil || diagnostics.count < 64 else { return }
             let current = diagnostics[code]
-            diagnostics[code] = (min(Int.max, (current?.count ?? 0) + 1), message.map { String($0.prefix(300)) } ?? current?.message)
+            diagnostics[code] = (min(Int.max, (current?.count ?? 0) + 1), message.map { $0.traceraPrefix(300) } ?? current?.message)
         }
     }
 
@@ -1693,8 +1854,8 @@ public final class TraceraClient: @unchecked Sendable {
         #endif
         return TraceraDeviceSnapshot(
             type: type,
-            model: model.map { String($0.prefix(120)) },
-            os: String(ProcessInfo.processInfo.operatingSystemVersionString.prefix(120)),
+            model: model.map { $0.traceraPrefix(120) },
+            os: ProcessInfo.processInfo.operatingSystemVersionString.traceraPrefix(120),
             screenWidth: screenWidth,
             screenHeight: screenHeight
         )
@@ -1768,23 +1929,25 @@ public final class TraceraClient: @unchecked Sendable {
         }
     }
 
-    private func ensureSession(at: Int64) {
-        let expired = lock.withLock { () -> Bool in
-            guard !closed, !rotatingSession, !optedOut else { return false }
+    private func ensureSession() {
+        let expiredAt = lock.withLock { () -> Int64? in
+            // Read under the lock: a reading that waited for it would look like the clock went back.
+            let at = TraceraClock.now
+            guard !closed, !rotatingSession, !optedOut else { return nil }
             let value = at < lastActivityAt || at - lastActivityAt >= options.sessionIdleTimeoutMs || at - sessionStartedAt >= Self.sessionAbsoluteTimeoutMs
             if !value {
                 lastActivityAt = at
                 persistSessionLocked(now: at, force: false)
             }
-            return value
+            return value ? at : nil
         }
-        if expired { rotateSession(at: at) }
+        if let expiredAt { rotateSession(at: expiredAt) }
     }
 
     private func schedulePersistBreadcrumbs(_ items: [TraceraBreadcrumb]) {
         let file = breadcrumbsFile
-        breadcrumbQueue.async {
-            guard let bytes = try? JSONEncoder().encode(items) else { return }
+        breadcrumbQueue.async { [weak self] in
+            guard let self, !self.lock.withLock({ self.optedOut }), let bytes = try? JSONEncoder().encode(items) else { return }
             do {
                 try bytes.write(to: file, options: .atomic)
                 try Self.protectStorageFile(file)
@@ -1829,9 +1992,13 @@ public final class TraceraClient: @unchecked Sendable {
         return false
     }
 
-    private func rotateSession(at: Int64, onBeforeNewSession: (() -> Void)? = nil) {
+    private func rotateSession(at: Int64, switchingTo user: (id: String?, name: String?)? = nil) {
         let rotation = lock.withLock { () -> (String?, String?, Int64)? in
-            guard !closed, !rotatingSession else { return nil }
+            guard !closed else { return nil }
+            if rotatingSession {
+                if let user { pendingUser = user }
+                return nil
+            }
             rotatingSession = true
             return (
                 view?.name,
@@ -1840,11 +2007,25 @@ public final class TraceraClient: @unchecked Sendable {
             )
         }
         guard let rotation else { return }
-        defer { lock.withLock { rotatingSession = false } }
+        defer {
+            // A user change that arrived during the rotation still takes effect.
+            let pending = lock.withLock { () -> (id: String?, name: String?)? in
+                rotatingSession = false
+                defer { pendingUser = nil }
+                return pendingUser
+            }
+            if let pending { setUser(id: pending.id, name: pending.name) }
+        }
         if rotation.0 != nil { _ = screenEnd(reason: "session_reset", at: rotation.2) }
         let nextRate = effectiveCollection(at: at).nextDetailSessionSampleRate
         let nextCrashReportId = lock.withLock { () -> String in
-            onBeforeNewSession?()
+            if let user {
+                userId = user.id
+                userName = user.name
+                breadcrumbs.removeAll()
+                errorRateWindowByKey.removeAll()
+                errorRateGlobalWindow.removeAll()
+            }
             sessionId = "session-\(UUID().uuidString.lowercased())"
             sessionStartedAt = at
             lastActivityAt = at
@@ -1862,7 +2043,7 @@ public final class TraceraClient: @unchecked Sendable {
     }
 
     private static func validIdentityText(_ value: String, maximum: Int) -> Bool {
-        !value.isEmpty && value == value.trimmingCharacters(in: .whitespacesAndNewlines) && value.count <= maximum && !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f })
+        !value.isEmpty && value == value.traceraTrimmed && value.traceraLength <= maximum && !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f })
     }
 
     private static func validTags(_ value: [String: TraceraJSONValue]) -> Bool {
@@ -1914,7 +2095,7 @@ public final class TraceraClient: @unchecked Sendable {
 
     private static func validClassificationText(_ value: String?, maximum: Int) -> Bool {
         guard let value else { return true }
-        return !value.isEmpty && value.count <= maximum && value == value.trimmingCharacters(in: .whitespacesAndNewlines) && !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f })
+        return !value.isEmpty && value.traceraLength <= maximum && value.isTraceraTrimmed && !value.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f })
     }
 
     private static func isSameOrChildURL(_ value: String, of base: String) -> Bool {

@@ -82,6 +82,8 @@ export type DeliveryReceiptDisposition = Readonly<{
 export type TransportResponse = Readonly<{
   body?: unknown;
   requestId?: string;
+  /** The server asked for a longer pause than one delivery attempt may wait. */
+  retryAfterMs?: number;
 }>;
 
 export type Transport = (

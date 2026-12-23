@@ -56,15 +56,14 @@ internal class TraceraComposeScreenOwner(
     private val name: String,
 ) : AutoCloseable {
     private val closed = AtomicBoolean(false)
-
-    init {
-        runCatching { client.screenView(name) }
-            .onFailure { client.recordDiagnostic("COMPOSE_INTEGRATION_FAILED", it.message) }
-    }
+    private val screen: String? = runCatching { client.enterScreen(name) }
+        .onFailure { client.recordDiagnostic("COMPOSE_INTEGRATION_FAILED", it.message) }
+        .getOrNull()
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            runCatching { client.screenEnd("navigation") }
+            // During an animated transition the next destination is entered before this one leaves.
+            runCatching { screen?.let { client.exitScreen(it, "navigation") } }
                 .onFailure { client.recordDiagnostic("COMPOSE_INTEGRATION_FAILED", it.message) }
         }
     }

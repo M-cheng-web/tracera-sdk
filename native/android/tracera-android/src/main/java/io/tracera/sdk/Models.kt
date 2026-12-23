@@ -37,7 +37,7 @@ data class BuildIdentity @JvmOverloads constructor(
 )
 
 internal data class CollectionPolicyState(
-    val appliedRevision: Int,
+    val appliedRevision: Long,
     val detailSessionSelected: Boolean,
     val detailSessionSampleRate: Double,
     val localLocks: Int,
@@ -221,7 +221,7 @@ internal fun contextFromJson(value: JSONObject): EventContext {
     val build = value.optJSONObject("build")?.let(::buildIdentityFromJson)
     val policy = value.optJSONObject("collectionPolicy")?.let {
         CollectionPolicyState(
-            it.getInt("appliedRevision"),
+            it.getLong("appliedRevision"),
             it.getBoolean("detailSessionSelected"),
             it.getDouble("detailSessionSampleRate"),
             it.getInt("localLocks"),
@@ -273,7 +273,7 @@ internal fun crashSidecarFromJson(value: JSONObject): CrashSidecar = CrashSideca
     tags = value.optJSONObject("tags")?.let(::jsonMap) ?: emptyMap(),
     collectionPolicy = value.optJSONObject("collectionPolicy")?.let {
         CollectionPolicyState(
-            it.getInt("appliedRevision"),
+            it.getLong("appliedRevision"),
             it.getBoolean("detailSessionSelected"),
             it.getDouble("detailSessionSampleRate"),
             it.getInt("localLocks"),

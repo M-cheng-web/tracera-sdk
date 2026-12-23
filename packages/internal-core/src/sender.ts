@@ -23,6 +23,7 @@ export async function sendCollect(params: {
     receipt: DeliveryReceiptV2,
     disposition: DeliveryReceiptDisposition,
   ) => void;
+  onRetryAfter?: (delayMs: number) => void;
   now?: () => number;
   budgetMs?: number;
   readControl?: boolean;
@@ -54,6 +55,9 @@ export async function sendCollect(params: {
         }),
       Math.min(5_000, remaining),
     );
+    if (response.retryAfterMs !== undefined) {
+      params.onRetryAfter?.(response.retryAfterMs);
+    }
     if (!params.readControl || response.body === undefined) return undefined;
     let parsed: ReturnType<typeof parseCollectControlEnvelope>;
     try {
@@ -76,7 +80,11 @@ export async function sendCollect(params: {
       return undefined;
     }
     try {
-      params.onCollectionPolicy?.(parsed.collectionPolicy);
+      if (parsed.collectionPolicy) {
+        params.onCollectionPolicy?.(parsed.collectionPolicy);
+      } else {
+        params.onInvalidCollectionPolicy?.();
+      }
     } catch {
       // Collection policy consumers are isolated from the transport attempt.
     }

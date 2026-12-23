@@ -57,6 +57,10 @@ verify_release
 
 reuse_existing_profile=false
 if [ -z "$server_url" ] && [ "$access_key_stdin" = false ] && [ -z "$access_key_file" ]; then
+  if [ "$allow_insecure_http" = true ] || [ -n "$ca_cert" ] || [ -n "$proxy_url" ]; then
+    echo '--allow-insecure-http, --ca-cert and --proxy-url only apply to a new profile; also provide --server-url and the enrollment key' >&2
+    exit 2
+  fi
   if [ -f /etc/tracera-agent/profile.json ] && [ ! -L /etc/tracera-agent/profile.json ]; then
     "$release/tracera-agent" profile validate /etc/tracera-agent/profile.json >/dev/null
     reuse_existing_profile=true
@@ -116,15 +120,22 @@ if [ "$reuse_existing_profile" = false ]; then
   chown tracera-agent:tracera-agent /etc/tracera-agent/profile.json
 fi
 install -m 0644 "$release/tracera-agent.service" /etc/systemd/system/tracera-agent.service
+# A simple service counts as started even when the process exits right away.
+start_and_settle() {
+  systemctl enable --now tracera-agent || return 1
+  sleep 4
+  systemctl is-active --quiet tracera-agent
+}
 if [ "$mode" = start ]; then
   systemctl daemon-reload
-  if ! systemctl enable --now tracera-agent; then
+  if ! start_and_settle; then
+    systemctl disable --now tracera-agent || true
     if [ "$installed" = true ]; then
       install -m 0755 "$task_tmp/previous-binary" /usr/local/bin/tracera-agent
       install -m 0644 "$task_tmp/previous-service" /etc/systemd/system/tracera-agent.service
       [ ! -f "$task_tmp/previous-profile" ] || install -m 0600 -o tracera-agent -g tracera-agent "$task_tmp/previous-profile" /etc/tracera-agent/profile.json
       systemctl daemon-reload
-      systemctl start tracera-agent || true
+      systemctl enable --now tracera-agent || true
     fi
     fail 'installation failed to start; the previous installation was restored when available'
   fi

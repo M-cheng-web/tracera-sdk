@@ -1,17 +1,22 @@
 package io.tracera.sdk
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
+import android.os.Process
+import android.os.SystemClock
 import android.util.AtomicFile
+import io.tracera.protocol.HttpUrls
+import io.tracera.protocol.ProtocolValidationException
 import io.tracera.protocol.ProtocolValidator
 import io.tracera.protocol.RemoteCollectionPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -119,6 +124,8 @@ private data class ViewState(
     val pageIdentity: PageIdentity?,
     var visibleStartedAt: Long?,
     var visibleDurationMs: Long,
+    /** Stays the same when a session rotation reopens this screen under a new view ID. */
+    val screenId: String = id,
 )
 private data class FrozenView(val id: String, val route: String, val pageIdentity: PageIdentity? = null)
 private data class StoredSession(
@@ -151,29 +158,47 @@ class TraceraClient private constructor(
         const val VERSION = "1.0.0"
         private const val SESSION_ABSOLUTE_TIMEOUT_MS = 12 * 60 * 60_000L
         private const val SESSION_PERSIST_THROTTLE_MS = 1_000L
+        private const val MAX_EVENT_BYTES = 64 * 1024
+        private val NATIVE_FAILURES = setOf("native_crash", "anr", "app_hang")
         private val activeLock = Any()
         @Volatile private var active: TraceraClient? = null
 
         internal fun normalizeServerUrl(input: String): String {
             require(input.isNotEmpty() && input == input.trim()) { "serverUrl is invalid" }
-            val uri = URI(input)
-            val rawPath = uri.path ?: ""
-            require(
-                uri.scheme?.lowercase() in setOf("http", "https") &&
-                    uri.host != null &&
-                    uri.userInfo == null &&
-                    uri.rawQuery == null &&
-                    uri.rawFragment == null &&
-                    !rawPath.contains("//"),
-            ) { "serverUrl is invalid" }
-            val trimmed = rawPath.trimEnd('/')
+            val url = HttpUrls.parse(input)
+            require(url != null && !url.hasUserInfo && !url.hasQuery && !url.hasFragment && !url.path.contains("//")) { "serverUrl is invalid" }
+            val trimmed = url.path.trimEnd('/')
             val normalizedPath = when {
                 trimmed == "/api" || trimmed.endsWith("/api") -> trimmed
                 trimmed.isEmpty() -> "/api"
                 else -> "$trimmed/api"
             }
-            return URI(uri.scheme.lowercase(), null, uri.host, uri.port, normalizedPath, null, null).toString()
+            return url.copy(path = normalizedPath).toString()
         }
+
+        /** `null` for the main process, otherwise the name of this secondary process. */
+        internal fun secondaryProcessName(application: Application, current: String? = currentProcessName(application)): String? =
+            current?.takeIf { it.isNotEmpty() && it != (application.applicationInfo?.processName ?: application.packageName) && it != application.packageName }
+
+        internal fun currentProcessName(application: Application): String? = runCatching {
+            if (Build.VERSION.SDK_INT >= 28) return@runCatching Application.getProcessName()
+            val manager = application.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            manager?.runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName
+        }.getOrNull()
+
+        /** Each secondary process owns its queue, session and crash evidence. */
+        internal fun storageDirectory(application: Application, process: String? = secondaryProcessName(application)): File {
+            val root = File(application.noBackupFilesDir, "tracera-sdk")
+            return if (process == null) root else File(root, "process-${hash(process)}")
+        }
+
+        private fun hash(value: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .take(20)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+        private fun truncate(value: String, maximum: Int): String =
+            if (value.codePointCount(0, value.length) <= maximum) value else value.substring(0, value.offsetByCodePoints(0, maximum))
 
         @JvmStatic
         fun start(application: Application, options: TraceraOptions): TraceraClient = start(application, options, null)
@@ -196,11 +221,10 @@ class TraceraClient private constructor(
             }
             require(options.collection.ignoredHttpUrlPrefixes.orEmpty().size <= 64) { "collection.ignoredHttpUrlPrefixes is invalid" }
             options.collection.ignoredHttpUrlPrefixes.orEmpty().forEach { prefix ->
-                val value = URI(prefix)
-                require(value.scheme in setOf("http", "https") && value.host != null && value.userInfo == null && value.rawQuery == null && value.rawFragment == null) { "collection.ignoredHttpUrlPrefixes is invalid" }
+                val value = HttpUrls.parse(prefix)
+                require(value != null && !value.hasUserInfo && !value.hasQuery && !value.hasFragment) { "collection.ignoredHttpUrlPrefixes is invalid" }
             }
-            val root = File(application.noBackupFilesDir, "tracera-sdk").also { it.mkdirs() }
-            val outbox = Outbox(File(root, "outbox"))
+            val outbox = Outbox(File(storageDirectory(application), "outbox"))
             val transport = injectedTransport ?: HttpTransport(
                 canonicalServerUrl,
                 options.accessKey.takeIf { options.authentication == AuthenticationMode.TRACERA },
@@ -237,19 +261,26 @@ class TraceraClient private constructor(
     private val breadcrumbExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "tracera-breadcrumbs").apply { isDaemon = true } }
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable -> Thread(runnable, "tracera-delivery").apply { isDaemon = true } }
     private var activeFlush: CompletableFuture<Void>? = null
-    private val storageRoot = File(application.noBackupFilesDir, "tracera-sdk").also { it.mkdirs() }
+    private val diagnostics = linkedMapOf<String, Pair<Int, String?>>()
+    private val storageRoot = storageDirectory(application).also { it.mkdirs() }
+    // One installation is one client, whichever process reports.
+    private val clientIdFile = File(storageDirectory(application, null), "client-id")
     private val crashSidecarFile = File(storageRoot, "crash-sidecar.json")
     private val breadcrumbsFile = File(storageRoot, "breadcrumbs.json")
+    private val previousCrashSidecarFile = File(storageRoot, "previous-crash-sidecar.json")
+    private val previousBreadcrumbsFile = File(storageRoot, "previous-breadcrumbs.json")
+    private val pendingJavaCrashFile = File(storageRoot, "pending-java-crash.bin")
+    private val pendingNativeCrashFile = File(storageRoot, "pending-native-crash.bin")
     private val manifestMappingId: String? = runCatching {
         @Suppress("DEPRECATION")
         application.packageManager.getApplicationInfo(application.packageName, PackageManager.GET_META_DATA)
             .metaData?.getString("io.tracera.MAPPING_ID")?.takeIf(String::isNotBlank)
     }.getOrNull()
-    private var clientId = if (options.initialOptOut) "client-${UUID.randomUUID().toString().lowercase()}" else loadClientId(File(storageRoot, "client-id"))
-    private val sessionStorageKey = sessionKey(options.sessionScope ?: "$normalizedServerUrl\u0000default")
+    private var clientId = if (options.initialOptOut) "client-${UUID.randomUUID().toString().lowercase()}" else loadClientId(clientIdFile)
+    private val sessionStorageKey = hash(options.sessionScope ?: "$normalizedServerUrl\u0000default")
     private val sessionFile = File(storageRoot, "session-$sessionStorageKey.json")
     private val restoredSession = if (options.initialOptOut) null else loadSession(System.currentTimeMillis())
-    private var crashReportId = "crash-${UUID.randomUUID().toString().lowercase()}"
+    @Volatile private var crashReportId = "crash-${UUID.randomUUID().toString().lowercase()}"
     private var sessionId = restoredSession?.id ?: "session-${UUID.randomUUID().toString().lowercase()}"
     private var sessionStartedAt = restoredSession?.startedAt ?: System.currentTimeMillis()
     private var lastActivityAt = restoredSession?.lastActivityAt ?: sessionStartedAt
@@ -264,12 +295,15 @@ class TraceraClient private constructor(
     private var view: ViewState? = null
     private var networkType: String? = null
     private var closed = false
-    private var optedOut = options.initialOptOut
+    @Volatile private var optedOut = options.initialOptOut
+    private var pendingUser: Pair<String?, String?>? = null
+    private var crashRecoveryPending = options.enableCrashIntegration
+    @Volatile private var retryNotBefore = 0L
+    @Volatile private var cachedBuild: BuildIdentity? = null
     private val breadcrumbs = ArrayDeque<Breadcrumb>(32)
     private val errorRateWindowByKey = linkedMapOf<String, MutableList<Long>>()
     private val errorRateGlobalWindow = mutableListOf<Long>()
     private var anrIntegration: AnrIntegration? = null
-    private val diagnostics = linkedMapOf<String, Pair<Int, String?>>()
     private val cleanups = mutableListOf<() -> Unit>()
     private val localLocks = (if (options.collection.basePerformanceEnabled != null) 1 shl 0 else 0) or
         (if (options.collection.networkEnabled != null) 1 shl 1 else 0) or
@@ -296,8 +330,8 @@ class TraceraClient private constructor(
     fun captureError(error: Throwable, attributes: Map<String, Any?>? = null, fingerprint: List<String>? = null): String? {
         val data = linkedMapOf<String, Any?>(
             "severity" to "error",
-            "errorName" to error.javaClass.name,
-            "message" to (error.message ?: error.javaClass.simpleName),
+            "errorName" to truncate(error.javaClass.name, 160),
+            "message" to truncate(error.message ?: error.javaClass.simpleName, 2_000),
             "stack" to UncaughtExceptionIntegration.formatJavaThrowableStack(error).take(16_000),
         )
         fingerprint?.takeIf { it.isNotEmpty() }?.let { fp ->
@@ -310,7 +344,7 @@ class TraceraClient private constructor(
     fun addBreadcrumb(category: String, message: String, level: String? = "info", data: Map<String, Any?>? = null) {
         val validCategory = if (category in setOf("navigation", "click", "http", "console", "lifecycle", "custom")) category else "custom"
         val validLevel = level?.takeIf { it in setOf("info", "warning", "error") }
-        val crumb = Breadcrumb(System.currentTimeMillis(), validCategory, message.take(300), validLevel, data)
+        val crumb = Breadcrumb(System.currentTimeMillis(), validCategory, message.take(300), validLevel, breadcrumbData(data))
         val snapshot = synchronized(lock) {
             if (closed || optedOut) return
             if (breadcrumbs.size >= 30) breadcrumbs.removeFirst()
@@ -320,21 +354,39 @@ class TraceraClient private constructor(
         schedulePersistBreadcrumbs(snapshot)
     }
 
+    /**
+     * Stops capture and delivery at once and deletes everything not yet delivered: queued
+     * events, breadcrumbs and pending crash evidence. A batch the collector already
+     * received cannot be recalled.
+     */
     fun optOut() {
-        val shouldClearDisk = synchronized(lock) {
+        synchronized(lock) {
             if (closed) return
-            val wasOptedOut = optedOut
             optedOut = true
+            crashRecoveryPending = false
             breadcrumbs.clear()
-            !wasOptedOut
         }
-        if (shouldClearDisk) {
-            runCatching {
-                if (!breadcrumbExecutor.isShutdown) {
-                    breadcrumbExecutor.execute { runCatching { breadcrumbsFile.delete() } }
-                }
+        NativeCrashIntegration.uninstall()
+        runCatching {
+            if (!breadcrumbExecutor.isShutdown) {
+                breadcrumbExecutor.execute { runCatching { breadcrumbsFile.delete() } }
             }
         }
+        submitStorageTask {
+            runCatching { transport.cancel() }
+            NativeCrashIntegration.discard(pendingNativeCrashFile)
+            listOf(pendingJavaCrashFile, crashSidecarFile, previousCrashSidecarFile, previousBreadcrumbsFile, File(storageRoot, ApplicationExitInfoIntegration.MARKER_FILE)).forEach { file ->
+                runCatching { AtomicFile(file).delete() }
+            }
+            runCatching { outbox.clear() }.onFailure { diagnostic("OUTBOX_CLEAR_FAILED", it.message) }
+        }
+    }
+
+    private fun breadcrumbData(data: Map<String, Any?>?): Map<String, Any?>? {
+        if (data.isNullOrEmpty()) return null
+        if (runCatching { ProtocolValidator.acceptsBreadcrumbData(jsonObject(data)) }.getOrDefault(false)) return data
+        diagnostic("BREADCRUMB_DATA_DROPPED")
+        return null
     }
 
     fun optIn() {
@@ -342,10 +394,15 @@ class TraceraClient private constructor(
             if (closed || !optedOut) return@synchronized false
             optedOut = false
             breadcrumbs.clear()
-            clientId = loadClientId(File(storageRoot, "client-id"))
+            clientId = loadClientId(clientIdFile)
             true
         }
         if (resumed) {
+            if (options.enableCrashIntegration) {
+                runCatching { NativeCrashIntegration.installHandlerOnly(storageRoot, crashReportId) }
+                    .onFailure { diagnostic("NATIVE_CRASH_INTEGRATION_FAILED", it.message) }
+                scheduleCrashRecovery()
+            }
             schedulePersistSession(force = true)
             schedulePersistBreadcrumbs(emptyList())
             schedulePersistCrashSidecar()
@@ -394,6 +451,11 @@ class TraceraClient private constructor(
         val normalizedName = name?.takeIf { normalizedId != null }
         val (updated, shouldRotate) = synchronized(lock) {
             if (closed) return@synchronized false to false
+            if (rotatingSession) {
+                // Applied once the rotation in progress has finished; the last change wins.
+                pendingUser = normalizedId to normalizedName
+                return@synchronized false to false
+            }
             val prev = userId
             val isLogout = prev != null && normalizedId == null
             val isSwitch = prev != null && normalizedId != null && prev != normalizedId
@@ -406,13 +468,15 @@ class TraceraClient private constructor(
             }
         }
         if (shouldRotate) {
-            rotateSession(System.currentTimeMillis()) {
+            val rotated = rotateSession(System.currentTimeMillis()) {
                 userId = normalizedId
                 userName = normalizedName
                 breadcrumbs.clear()
                 errorRateWindowByKey.clear()
                 errorRateGlobalWindow.clear()
             }
+            // Another thread began rotating first: queue behind it instead of losing the change.
+            if (!rotated) return setUser(id, name)
             if (!synchronized(lock) { optedOut }) {
                 schedulePersistBreadcrumbs(emptyList())
             }
@@ -441,7 +505,9 @@ class TraceraClient private constructor(
     internal fun updateNetworkType(value: String?) {
         val updated = synchronized(lock) {
             if (closed) return@synchronized false
-            networkType = value?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= 80 }
+            val next = value?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it.length <= 80 }
+            if (next == networkType) return@synchronized false
+            networkType = next
             true
         }
         if (updated) schedulePersistCrashSidecar()
@@ -459,7 +525,8 @@ class TraceraClient private constructor(
     fun appForeground(at: Long = System.currentTimeMillis()): String? {
         if (synchronized(lock) { closed }) return null
         anrIntegration?.setPaused(false)
-        ensureSession(System.currentTimeMillis())
+        ensureSession()
+        refreshImages()
         synchronized(lock) { if (view?.visibleStartedAt == null) view?.visibleStartedAt = at }
         addBreadcrumb("lifecycle", "app_foreground", "info")
         return capture("lifecycle", "app_foreground", mapOf("reason" to "platform"), at = at, useCurrentView = false)
@@ -469,7 +536,8 @@ class TraceraClient private constructor(
     fun appBackground(at: Long = System.currentTimeMillis()): String? {
         if (synchronized(lock) { closed }) return null
         anrIntegration?.setPaused(true)
-        ensureSession(System.currentTimeMillis())
+        ensureSession()
+        refreshImages()
         synchronized(lock) {
             view?.visibleStartedAt?.let { view?.visibleDurationMs = (view?.visibleDurationMs ?: 0) + (at - it).coerceAtLeast(0) }
             view?.visibleStartedAt = null
@@ -480,14 +548,26 @@ class TraceraClient private constructor(
     }
 
     @JvmOverloads
-    fun screenView(route: String, name: String? = null, at: Long = System.currentTimeMillis()): String? {
+    fun screenView(route: String, name: String? = null, at: Long = System.currentTimeMillis()): String? = openScreen(route, name, at, null)
+
+    /** Opens a screen and returns an ID that [exitScreen] can later close, even after a session rotation. */
+    internal fun enterScreen(route: String): String? {
+        openScreen(route, null, System.currentTimeMillis(), null)
+        return synchronized(lock) { view?.takeIf { it.name == route }?.screenId }
+    }
+
+    internal fun exitScreen(screenId: String, reason: String) {
+        if (synchronized(lock) { view?.screenId == screenId }) screenEnd(reason)
+    }
+
+    private fun openScreen(route: String, name: String?, at: Long, screenId: String?): String? {
         if (synchronized(lock) { closed }) return null
-        ensureSession(System.currentTimeMillis())
+        ensureSession()
         screenEnd("navigation", at)
         val id = "view-${UUID.randomUUID().toString().lowercase()}"
         val normalizedName = name?.trim()?.takeIf(String::isNotEmpty)
         val identity = normalizedName?.let { PageIdentity(key = route, name = it) }
-        synchronized(lock) { view = ViewState(id, route, identity, at, 0) }
+        synchronized(lock) { view = ViewState(id, route, identity, at, 0, screenId ?: id) }
         addBreadcrumb("navigation", route, "info")
         return capture("view", "screen_view", mapOf("screenName" to route), at = at)
     }
@@ -496,7 +576,7 @@ class TraceraClient private constructor(
 
     @JvmOverloads
     fun screenEnd(reason: String = "navigation", at: Long = System.currentTimeMillis()): String? {
-        if (!synchronized(lock) { rotatingSession }) ensureSession(System.currentTimeMillis())
+        if (!synchronized(lock) { rotatingSession }) ensureSession()
         val current = synchronized(lock) {
             if (closed) return null
             val value = view ?: return null
@@ -508,7 +588,7 @@ class TraceraClient private constructor(
     }
 
     fun beginRequest(url: String, method: String = "GET", at: Long = System.currentTimeMillis()): NetworkSpan? {
-        ensureSession(System.currentTimeMillis())
+        ensureSession()
         val collection = effectiveCollection(at)
         if (!collection.networkEnabled || !collection.state.detailSessionSelected) return null
         val sanitized = sanitizeUrl(url) ?: return null
@@ -626,8 +706,8 @@ class TraceraClient private constructor(
         val resolvedMapping = mappingId ?: resolvedMappingId()
         val data = linkedMapOf<String, Any?>(
             "severity" to if (name == "native_crash") "fatal" else "error",
-            "errorName" to errorName,
-            "message" to message,
+            "errorName" to truncate(errorName, 160),
+            "message" to truncate(message, 2_000),
             "mechanism" to mechanism,
             "crashedThreadId" to "main",
             "threads" to listOf(thread),
@@ -651,20 +731,8 @@ class TraceraClient private constructor(
     ): Boolean {
         if (synchronized(lock) { closed || optedOut }) return false
         val collection = effectiveCollection(occurredAt)
-        val fallbackContext = synchronized(lock) { context(collection.state) }
-        val crashBuild = sidecar?.build ?: fallbackContext.build
-        val frozenContext = EventContext(
-            clientId = sidecar?.clientId ?: fallbackContext.clientId,
-            sessionId = sidecar?.sessionId ?: fallbackContext.sessionId,
-            userId = sidecar?.userId ?: fallbackContext.userId,
-            userName = sidecar?.userName ?: fallbackContext.userName,
-            environment = sidecar?.environment ?: fallbackContext.environment,
-            networkType = sidecar?.networkType ?: fallbackContext.networkType,
-            tags = sidecar?.tags ?: fallbackContext.tags,
-            collectionPolicy = sidecar?.collectionPolicy ?: fallbackContext.collectionPolicy,
-            build = crashBuild,
-            appVersion = sidecar?.appVersion ?: crashBuild?.applicationVersion,
-        )
+        val frozenContext = previousRunContext(sidecar, collection.state)
+        val crashBuild = frozenContext.build
         val thread = linkedMapOf<String, Any?>(
             "id" to "main",
             "name" to "main",
@@ -676,12 +744,13 @@ class TraceraClient private constructor(
         }
         val binaryImages = sidecar?.binaryImages?.takeIf { it.isNotEmpty() }
             ?: crashBuild?.binaryImages?.takeIf { it.isNotEmpty() }
-            ?: NativeCrashIntegration.binaryImages().takeIf { it.isNotEmpty() }
+            // Load addresses of this process say nothing about the previous one.
+            ?: NativeCrashIntegration.binaryImages().map { it.copy(loadAddress = null) }.takeIf { it.isNotEmpty() }
         val mappingId = crashBuild?.mappingId ?: resolvedMappingId()
         val data = linkedMapOf<String, Any?>(
             "severity" to "fatal",
-            "errorName" to errorName,
-            "message" to message,
+            "errorName" to truncate(errorName, 160),
+            "message" to truncate(message, 2_000),
             "mechanism" to mechanism,
             "crashedThreadId" to "main",
             "crashReportId" to crashReportId,
@@ -689,9 +758,8 @@ class TraceraClient private constructor(
         )
         mappingId?.takeIf(String::isNotEmpty)?.let { data["mappingId"] = it }
         binaryImages?.let { imgs -> data["binaryImages"] = imgs.take(256).map(NativeBinaryImage::toMap) }
-        val persistedCrumbs = loadBreadcrumbs()
-        if (persistedCrumbs.isNotEmpty()) {
-            data["breadcrumbs"] = persistedCrumbs.map(Breadcrumb::toMap)
+        if (sidecar != null) {
+            loadBreadcrumbs(previousBreadcrumbsFile).takeIf { it.isNotEmpty() }?.let { data["breadcrumbs"] = it.map(Breadcrumb::toMap) }
         }
         var event = TelemetryEvent(
             timestamp = occurredAt,
@@ -717,17 +785,79 @@ class TraceraClient private constructor(
             }
             event = transformed
         }
-        return runCatching {
-            val envelope = JSONObject()
-                .put("schemaVersion", 2)
-                .put("meta", meta(frozenContext, occurredAt))
-                .put("events", JSONArray().put(event.toJson()))
-            ProtocolValidator.validateCollect(envelope.toString())
-            outbox.enqueue(event, frozenContext, critical = true, now = occurredAt)
-        }.getOrElse {
-            diagnostic("CRASH_RECOVERY_FAILED", it.message)
-            false
+        return enqueueRecovered(event, frozenContext, occurredAt)
+    }
+
+    /**
+     * The identity of the run that failed. Adopted evidence is used as a whole: what it leaves
+     * empty was empty then, and must not be filled in from the user or tags of this run.
+     */
+    private fun previousRunContext(sidecar: CrashSidecar?, policy: CollectionPolicyState): EventContext {
+        val current = synchronized(lock) { context(policy) }
+        if (sidecar == null) {
+            return current.copy(userId = null, userName = null, networkType = null, tags = emptyMap())
         }
+        val build = sidecar.build ?: current.build
+        return EventContext(
+            clientId = sidecar.clientId,
+            sessionId = sidecar.sessionId,
+            userId = sidecar.userId,
+            userName = sidecar.userName,
+            environment = sidecar.environment,
+            networkType = sidecar.networkType,
+            tags = sidecar.tags,
+            collectionPolicy = sidecar.collectionPolicy,
+            build = build,
+            appVersion = sidecar.appVersion ?: build?.applicationVersion,
+        )
+    }
+
+    /** `false` only when storing failed, so that the evidence is kept and tried again. */
+    private fun enqueueRecovered(event: TelemetryEvent, context: EventContext, occurredAt: Long): Boolean = runCatching {
+        val fitted = fitNativeFailure(event)
+        val envelope = JSONObject()
+            .put("schemaVersion", 2)
+            .put("meta", meta(context, occurredAt))
+            .put("events", JSONArray().put(fitted.toJson()))
+        ProtocolValidator.validateCollect(envelope.toString())
+        outbox.enqueue(fitted, context, critical = true, now = occurredAt)
+    }.getOrElse {
+        diagnostic("CRASH_RECOVERY_FAILED", it.message)
+        // An invalid event stays invalid on every later launch.
+        it is ProtocolValidationException
+    }
+
+    /** Keeps a crash within the event limit by giving up its least useful evidence first. */
+    @Suppress("UNCHECKED_CAST")
+    private fun fitNativeFailure(event: TelemetryEvent): TelemetryEvent {
+        val data = event.data.toMutableMap()
+        fun threads() = (data["threads"] as? List<Map<String, Any?>>).orEmpty()
+        fun crumbs() = (data["breadcrumbs"] as? List<Any?>).orEmpty()
+        fun updateThreads(change: (MutableMap<String, Any?>) -> Unit) {
+            data["threads"] = threads().map { it.toMutableMap().also(change) }
+        }
+        val images = data["binaryImages"] as? List<Map<String, Any?>>
+        if (images != null) {
+            val used = threads().flatMap { (it["frames"] as? List<Map<String, Any?>>).orEmpty() }.mapNotNull { it["imageId"] }.toSet()
+            val hits = images.filter { it["imageId"] in used }
+            if (hits.isEmpty()) data.remove("binaryImages") else data["binaryImages"] = hits
+        }
+        fun fits() = event.copy(data = data).toJson().toString().toByteArray(Charsets.UTF_8).size <= MAX_EVENT_BYTES
+        val reductions = listOf<() -> Unit>(
+            { data["breadcrumbs"] = crumbs().takeLast(10) },
+            { data.remove("breadcrumbs") },
+            { data["threads"] = threads().filter { it["crashed"] == true }.ifEmpty { threads().take(1) } },
+            { updateThreads { thread -> (thread["stack"] as? String)?.let { thread["stack"] = it.take(16_000) } } },
+            { updateThreads { thread -> (thread["frames"] as? List<Any?>)?.let { thread["frames"] = it.take(48) } } },
+            { updateThreads { thread -> (thread["stack"] as? String)?.let { thread["stack"] = it.take(4_000) } } },
+            { updateThreads { thread -> (thread["frames"] as? List<Any?>)?.let { thread["frames"] = it.take(16) } } },
+        )
+        for (reduce in reductions) {
+            if (fits()) break
+            reduce()
+        }
+        if (crumbs().isEmpty()) data.remove("breadcrumbs")
+        return event.copy(data = data)
     }
 
     internal fun commitApplicationExitInfo(
@@ -743,33 +873,20 @@ class TraceraClient private constructor(
         pssKb: Long?,
         rssKb: Long?,
         sidecar: CrashSidecar?,
-    ) {
-        if (synchronized(lock) { closed || optedOut }) return
+    ): Boolean {
+        if (synchronized(lock) { closed || optedOut }) return false
         val collection = effectiveCollection(occurredAt)
-        if (!collection.errorEnabled) return
+        if (!collection.errorEnabled) return true
         if (collection.ignoredErrorPatterns.isNotEmpty() && matchesIgnoredErrorPattern(errorName, message, collection.ignoredErrorPatterns)) {
             diagnostic("ERROR_IGNORED_BY_POLICY")
-            return
+            return true
         }
-        val fallbackContext = synchronized(lock) { context(collection.state) }
-        val crashBuild = sidecar?.build ?: fallbackContext.build
-        val frozenContext = EventContext(
-            clientId = sidecar?.clientId ?: fallbackContext.clientId,
-            sessionId = sidecar?.sessionId ?: fallbackContext.sessionId,
-            userId = sidecar?.userId ?: fallbackContext.userId,
-            userName = sidecar?.userName ?: fallbackContext.userName,
-            environment = sidecar?.environment ?: fallbackContext.environment,
-            networkType = sidecar?.networkType ?: fallbackContext.networkType,
-            tags = sidecar?.tags ?: fallbackContext.tags,
-            collectionPolicy = sidecar?.collectionPolicy ?: fallbackContext.collectionPolicy,
-            build = crashBuild,
-            appVersion = sidecar?.appVersion ?: crashBuild?.applicationVersion,
-        )
+        val frozenContext = previousRunContext(sidecar, collection.state)
         val thread = linkedMapOf<String, Any?>("id" to "main", "name" to "main", "crashed" to true, "stack" to stack.take(32_000))
         val data = linkedMapOf<String, Any?>(
             "severity" to if (eventName == "native_crash") "fatal" else "error",
             "errorName" to errorName,
-            "message" to message.take(2_000),
+            "message" to truncate(message, 2_000),
             "mechanism" to mechanism,
             "crashedThreadId" to "main",
             "threads" to listOf(thread),
@@ -779,9 +896,8 @@ class TraceraClient private constructor(
         )
         pssKb?.let { data["pssKb"] = it }
         rssKb?.let { data["rssKb"] = it }
-        val persistedCrumbs = loadBreadcrumbs()
-        if (persistedCrumbs.isNotEmpty()) {
-            data["breadcrumbs"] = persistedCrumbs.map(Breadcrumb::toMap)
+        if (sidecar != null) {
+            loadBreadcrumbs(previousBreadcrumbsFile).takeIf { it.isNotEmpty() }?.let { data["breadcrumbs"] = it.map(Breadcrumb::toMap) }
         }
         var event = TelemetryEvent(timestamp = occurredAt, type = "error", name = eventName, data = data)
         options.beforeEvent?.let { hook ->
@@ -795,17 +911,11 @@ class TraceraClient private constructor(
                 transformed.route != event.route
             ) {
                 diagnostic("BEFORE_EVENT_REJECTED")
-                return
+                return true
             }
             event = transformed
         }
-        runCatching {
-            val envelope = JSONObject().put("schemaVersion", 2).put("meta", meta(frozenContext, occurredAt)).put("events", JSONArray().put(event.toJson()))
-            ProtocolValidator.validateCollect(envelope.toString())
-            outbox.enqueue(event, frozenContext, critical = true, now = occurredAt)
-        }.onFailure {
-            diagnostic("CRASH_RECOVERY_FAILED", it.message)
-        }
+        return enqueueRecovered(event, frozenContext, occurredAt)
     }
 
     internal fun addCleanup(cleanup: () -> Unit) = synchronized(lock) { cleanups += cleanup }
@@ -813,7 +923,7 @@ class TraceraClient private constructor(
 
     private fun capture(type: String, name: String, data: Map<String, Any?>, attributes: Map<String, Any?>? = null, at: Long = System.currentTimeMillis(), frozenView: FrozenView? = null, frozenContext: EventContext? = null, useCurrentView: Boolean = true): String? {
         if (synchronized(lock) { closed || optedOut }) return null
-        if (!synchronized(lock) { rotatingSession }) ensureSession(System.currentTimeMillis())
+        if (!synchronized(lock) { rotatingSession }) ensureSession()
         val collection = effectiveCollection(at)
         if ((type == "view" || type == "performance") && !collection.basePerformanceEnabled) return null
         if (type == "network" && !collection.networkEnabled) return null
@@ -827,7 +937,7 @@ class TraceraClient private constructor(
                 diagnostic("ERROR_IGNORED_BY_POLICY")
                 return null
             }
-            if (name !in setOf("native_crash", "anr", "app_hang")) {
+            if (name !in NATIVE_FAILURES) {
                 val rateKey = "$name:$errName:${errMsg.take(120)}"
                 if (!allowErrorByRateLimit(rateKey, at)) {
                     diagnostic("ERROR_RATE_LIMITED")
@@ -868,13 +978,15 @@ class TraceraClient private constructor(
             event = transformed
         }
         return runCatching {
+            val critical = type == "error" && name in NATIVE_FAILURES
+            if (critical) event = fitNativeFailure(event)
             val envelope = JSONObject().put("schemaVersion", 2).put("meta", meta(snapshot.first, at)).put("events", JSONArray().put(event.toJson()))
             ProtocolValidator.validateCollect(envelope.toString())
-            val critical = type == "error" && name in setOf("native_crash", "anr", "app_hang")
             val capturedContext = snapshot.first
             val capturedEvent = event
             // Zero main-thread disk I/O: persist asynchronously onto dedicated serial SQLite WAL executor.
             submitStorageTask {
+                if (optedOut) return@submitStorageTask
                 runCatching {
                     val kept = outbox.enqueue(capturedEvent, capturedContext, critical, at)
                     if (!kept) diagnostic("OUTBOX_DROPPED")
@@ -903,11 +1015,13 @@ class TraceraClient private constructor(
     }
 
     private fun flushBlocking() {
+        if (optedOut || SystemClock.elapsedRealtime() < retryNotBefore) return
         awaitStorageBarrier()
         val deadline = System.currentTimeMillis() + 15_000
         var sentBatches = 0
         while (sentBatches < 200 && System.currentTimeMillis() <= deadline) {
             awaitStorageBarrier()
+            if (optedOut) return
             val due = outbox.due(options.batchMaxEvents)
             val first = due.firstOrNull() ?: return
             val batchId = "batch-${UUID.randomUUID().toString().lowercase()}"
@@ -936,19 +1050,26 @@ class TraceraClient private constructor(
             }
             val eventIds = batch.map { it.event.eventId }.toSet()
             val envelope = CollectEnvelope(deliveryMeta, batch.map(OutboxItem::event), batchId, requestExtensions)
+            // Last check before leaving the device: optOut() may have run since the batch was read.
+            if (optedOut) return
             val response = runCatching { transport.send(envelope) }.getOrElse { error ->
-                val isTerminal = (error as? TransportHttpException)?.isTerminalSchemaRejection == true
-                if (isTerminal) {
+                if (optedOut) return
+                val http = error as? TransportHttpException
+                if (http?.isTerminalSchemaRejection == true) {
                     outbox.markFailed(eventIds)
                 } else {
-                    outbox.deferRetry(eventIds)
+                    val retryAfterMs = http?.retryAfterMs ?: 0
+                    outbox.deferRetry(eventIds, retryAfterMs = retryAfterMs)
+                    // The collector asked this client to wait, not just this batch.
+                    if (retryAfterMs > 0) retryNotBefore = SystemClock.elapsedRealtime() + retryAfterMs
                 }
                 diagnostic("DELIVERY_FAILED", error.message)
                 return
             }
-            applyRemoteCollectionPolicy(response.collectionPolicy)
             val terminal = response.receipt.terminalEventIds
             outbox.acknowledge(terminal)
+            response.collectionPolicy?.let(::applyRemoteCollectionPolicy)
+            response.diagnostics.forEach { diagnostic(it) }
             val remaining = eventIds - terminal
             if (remaining.isNotEmpty()) outbox.deferRetry(remaining)
             sentBatches += 1
@@ -1113,7 +1234,21 @@ class TraceraClient private constructor(
         )
     }
 
-    private fun resolvedBuild(): BuildIdentity = options.build?.let { build ->
+    /** Package facts and loaded images only change when [refreshImages] says so. */
+    internal fun resolvedBuild(): BuildIdentity = cachedBuild ?: resolveBuild().also { cachedBuild = it }
+
+    /** Libraries loaded after startup join the image table at foreground/background transitions. */
+    private fun refreshImages() {
+        if (!options.enableCrashIntegration) return
+        submitStorageTask {
+            if (NativeCrashIntegration.refreshImages()) {
+                cachedBuild = null
+                schedulePersistCrashSidecar()
+            }
+        }
+    }
+
+    private fun resolveBuild(): BuildIdentity = options.build?.let { build ->
         build.copy(
             debugArtifactId = build.debugArtifactId ?: options.debugArtifactId ?: debugArtifactId(
                 build.applicationId,
@@ -1177,12 +1312,48 @@ class TraceraClient private constructor(
         }
     }
 
-    private fun loadCrashSidecar(): CrashSidecar? = runCatching {
-        if (!crashSidecarFile.isFile || crashSidecarFile.length() !in 1..(512 * 1024L)) return null
-        crashSidecarFromJson(JSONObject(crashSidecarFile.readText(Charsets.UTF_8)))
+    private fun loadCrashSidecar(file: File): CrashSidecar? = runCatching {
+        if (!file.isFile || file.length() !in 1..(512 * 1024L)) return null
+        crashSidecarFromJson(JSONObject(file.readText(Charsets.UTF_8)))
     }.getOrNull()
 
+    /**
+     * Sets the previous run's evidence aside before anything in this run can overwrite it. If an
+     * earlier recovery did not finish, the evidence already set aside belongs to the pending crash.
+     */
+    private fun setAsidePreviousRun() {
+        val unfinished = previousCrashSidecarFile.isFile && (pendingJavaCrashFile.isFile || pendingNativeCrashFile.length() > 0)
+        if (unfinished) return
+        listOf(crashSidecarFile to previousCrashSidecarFile, breadcrumbsFile to previousBreadcrumbsFile).forEach { (current, previous) ->
+            runCatching {
+                previous.delete()
+                // Completes a write that the previous process did not finish.
+                runCatching { AtomicFile(current).openRead().close() }
+                current.renameTo(previous)
+            }
+        }
+    }
+
+    private fun scheduleCrashRecovery() {
+        val pending = synchronized(lock) { crashRecoveryPending.also { crashRecoveryPending = false } }
+        if (!pending) return
+        submitStorageTask {
+            if (synchronized(lock) { closed || optedOut }) return@submitStorageTask
+            val sidecar = loadCrashSidecar(previousCrashSidecarFile)
+            val recoveredAt = listOfNotNull(
+                UncaughtExceptionIntegration.consume(this, pendingJavaCrashFile, sidecar),
+                NativeCrashIntegration.consume(this, pendingNativeCrashFile, sidecar),
+            )
+            ApplicationExitInfoIntegration.inspectAndReport(application, storageRoot, this, sidecar, recoveredAt)
+            if (!pendingJavaCrashFile.isFile && pendingNativeCrashFile.length() == 0L) {
+                previousCrashSidecarFile.delete()
+                previousBreadcrumbsFile.delete()
+            }
+        }
+    }
+
     private fun installIntegrations() {
+        if (options.enableCrashIntegration) setAsidePreviousRun()
         fun install(code: String, integration: () -> (() -> Unit)?) {
             runCatching(integration)
                 .onFailure { diagnostic(code, it.message) }
@@ -1198,30 +1369,22 @@ class TraceraClient private constructor(
             install("NETWORK_STATUS_INTEGRATION_FAILED") { NetworkStatusIntegration.install(application, this) }
         }
         if (options.enableCrashIntegration) {
-            val initialCrashId = synchronized(lock) { crashReportId }
-            install("UNCAUGHT_EXCEPTION_INTEGRATION_FAILED") { UncaughtExceptionIntegration.installHandlerOnly(storageRoot) }
-            install("NATIVE_CRASH_INTEGRATION_FAILED") { NativeCrashIntegration.installHandlerOnly(storageRoot, initialCrashId) }
+            install("UNCAUGHT_EXCEPTION_INTEGRATION_FAILED") {
+                UncaughtExceptionIntegration.installHandlerOnly(storageRoot) { crashReportId.takeUnless { optedOut } }
+            }
+            // Without consent nothing is recorded; optIn() installs the native handler.
             if (!options.initialOptOut) {
-                val freshSidecar = buildCrashSidecarSnapshot()
-                submitStorageTask {
-                    if (synchronized(lock) { closed || optedOut }) return@submitStorageTask
-                    val previousSidecar = loadCrashSidecar()
-                    UncaughtExceptionIntegration.consume(this, File(storageRoot, "pending-java-crash.bin"), previousSidecar)
-                    NativeCrashIntegration.consume(this, File(storageRoot, "pending-native-crash.bin"), previousSidecar)
-                    ApplicationExitInfoIntegration.inspectAndReport(application, storageRoot, this, previousSidecar)
-                    val currentBreadcrumbs = synchronized(lock) { breadcrumbs.toList() }
-                    schedulePersistBreadcrumbs(currentBreadcrumbs)
-                    if (!synchronized(lock) { closed || optedOut }) {
-                        writeCrashSidecar(freshSidecar)
-                    }
+                install("NATIVE_CRASH_INTEGRATION_FAILED") {
+                    NativeCrashIntegration.installHandlerOnly(storageRoot, crashReportId)
+                    null
                 }
+                scheduleCrashRecovery()
             }
-        } else {
-            if (!options.initialOptOut) {
-                val currentBreadcrumbs = synchronized(lock) { breadcrumbs.toList() }
-                schedulePersistBreadcrumbs(currentBreadcrumbs)
-                schedulePersistCrashSidecar()
-            }
+            addCleanup(NativeCrashIntegration::uninstall)
+        }
+        if (!options.initialOptOut) {
+            schedulePersistBreadcrumbs(synchronized(lock) { breadcrumbs.toList() })
+            schedulePersistCrashSidecar()
         }
         if (options.enableAnrIntegration) {
             install("ANR_INTEGRATION_FAILED") {
@@ -1242,11 +1405,6 @@ class TraceraClient private constructor(
         val current = diagnostics[code]
         diagnostics[code] = ((current?.first ?: 0) + 1) to (message?.take(300) ?: current?.second)
     }
-
-    private fun sessionKey(scope: String): String = MessageDigest.getInstance("SHA-256")
-        .digest(scope.toByteArray(Charsets.UTF_8))
-        .take(20)
-        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     private fun loadSession(now: Long): StoredSession? = runCatching {
         if (!sessionFile.isFile || sessionFile.length() !in 1..4_096) return null
@@ -1300,9 +1458,12 @@ class TraceraClient private constructor(
         }
     }
 
-    private fun ensureSession(at: Long) {
+    private fun ensureSession() {
         var updatedSnapshot: StoredSession? = null
+        var at = 0L
         val expired = synchronized(lock) {
+            // Read inside the lock: a thread that waited must not look like a clock rollback.
+            at = System.currentTimeMillis()
             if (closed || rotatingSession || optedOut) return
             val value = at < lastActivityAt || at - lastActivityAt >= options.sessionIdleTimeoutMs || at - sessionStartedAt >= SESSION_ABSOLUTE_TIMEOUT_MS
             if (!value) {
@@ -1340,9 +1501,9 @@ class TraceraClient private constructor(
         }
     }
 
-    private fun loadBreadcrumbs(): List<Breadcrumb> = runCatching {
-        if (!breadcrumbsFile.isFile || breadcrumbsFile.length() !in 1..(64 * 1024L)) return emptyList()
-        val arr = JSONArray(breadcrumbsFile.readText(Charsets.UTF_8))
+    private fun loadBreadcrumbs(file: File): List<Breadcrumb> = runCatching {
+        if (!file.isFile || file.length() !in 1..(64 * 1024L)) return emptyList()
+        val arr = JSONArray(file.readText(Charsets.UTF_8))
         (0 until arr.length()).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
             Breadcrumb(
@@ -1350,7 +1511,7 @@ class TraceraClient private constructor(
                 category = obj.optString("category", "custom"),
                 message = obj.optString("message", ""),
                 level = obj.optString("level").takeIf(String::isNotEmpty),
-                data = obj.optJSONObject("data")?.let(::jsonMap),
+                data = breadcrumbData(obj.optJSONObject("data")?.let(::jsonMap)),
             )
         }.takeLast(30)
     }.getOrDefault(emptyList())
@@ -1381,15 +1542,16 @@ class TraceraClient private constructor(
         }
     }
 
-    private fun rotateSession(at: Long, onBeforeNewSession: (() -> Unit)? = null) {
+    private fun rotateSession(at: Long, onBeforeNewSession: (() -> Unit)? = null): Boolean {
+        data class Closing(val view: ViewState?, val endedAt: Long)
         val rotation = synchronized(lock) {
-            if (closed || rotatingSession) return
+            if (closed || rotatingSession) return false
             rotatingSession = true
             val logicalEndAt = minOf(at, lastActivityAt + options.sessionIdleTimeoutMs, sessionStartedAt + SESSION_ABSOLUTE_TIMEOUT_MS)
-            Triple(view?.name, view?.pageIdentity?.name, logicalEndAt)
+            Closing(view, logicalEndAt)
         }
         try {
-            if (rotation.first != null) screenEnd("session_reset", rotation.third)
+            if (rotation.view != null) screenEnd("session_reset", rotation.endedAt)
             val nextRate = effectiveCollection(at).nextDetailSessionSampleRate
             val (snapshot, nextCrashId, isOptedOut) = synchronized(lock) {
                 onBeforeNewSession?.invoke()
@@ -1407,13 +1569,24 @@ class TraceraClient private constructor(
                 submitStorageTask { persistSessionSnapshot(snapshot) }
                 schedulePersistCrashSidecar()
             }
-            rotation.first?.let { screenView(it, rotation.second, at) }
+            rotation.view?.let { openScreen(it.name, it.pageIdentity?.name, at, it.screenId) }
         } finally {
-            synchronized(lock) { rotatingSession = false }
+            val queued = synchronized(lock) {
+                rotatingSession = false
+                pendingUser.also { pendingUser = null }
+            }
+            queued?.let { (id, name) -> setUser(id, name) }
         }
+        return true
     }
 
-    private fun loadClientId(file: File): String {
+    /** Falls back to an ID for this run when storage is unavailable. */
+    private fun loadClientId(file: File): String = runCatching { readOrCreateClientId(file) }.getOrElse {
+        diagnostic("CLIENT_ID_UNAVAILABLE", it.message)
+        "client-${UUID.randomUUID().toString().lowercase()}"
+    }
+
+    private fun readOrCreateClientId(file: File): String {
         file.parentFile?.mkdirs()
         file.takeIf { it.isFile && it.length() in 1..128 }
             ?.readText()
@@ -1433,10 +1606,7 @@ class TraceraClient private constructor(
         }
     }
 
-    private fun sanitizeUrl(value: String): String? = runCatching {
-        val uri = URI(value)
-        if (uri.scheme !in setOf("http", "https") || uri.host == null) null else URI(uri.scheme, null, uri.host, uri.port, uri.path.ifEmpty { "/" }, null, null).toString()
-    }.getOrNull()
+    private fun sanitizeUrl(value: String): String? = HttpUrls.parse(value)?.toString()
 
     private fun validClassificationText(value: String?, maximum: Int): Boolean = value == null ||
         value.isNotEmpty() && value.length <= maximum && value == value.trim() && value.none { it.code < 0x20 || it.code == 0x7f }

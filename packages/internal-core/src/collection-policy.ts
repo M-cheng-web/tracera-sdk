@@ -454,6 +454,21 @@ export function writeCachedCollectionPolicy(
   }
 }
 
+/** Same rules for the same revision; only the expiry may differ. */
+export function isSameCollectionPolicy(
+  left: CollectionPolicyV2 | null,
+  right: CollectionPolicyV2,
+): boolean {
+  if (left === null || left.revision !== right.revision) return false;
+  const rules = (policy: CollectionPolicyV2) =>
+    JSON.stringify(
+      Object.entries(policy)
+        .filter(([key]) => key !== "expiresAt")
+        .sort(([a], [b]) => (a < b ? -1 : 1)),
+    );
+  return rules(left) === rules(right);
+}
+
 export function selectDetailSession(
   sessionId: string,
   sampleRate: number,

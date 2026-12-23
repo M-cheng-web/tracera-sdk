@@ -11,7 +11,7 @@
     "nvueStyleCompiler": "uni-app",
     "compilerVersion": 3
   },
-  "h5": {},
+  "h5": { "optimization": { "treeShaking": { "enable": false } } },
   "mp-weixin": {
     "appid": "touristappid",
     "setting": { "urlCheck": false, "es6": true, "minified": true },

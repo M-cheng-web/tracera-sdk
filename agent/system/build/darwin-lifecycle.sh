@@ -215,6 +215,9 @@ case "$action" in
     verify_archive "$archive"
     reuse_existing_profile=false
     if [ -z "$server_url" ] && [ "$access_key_stdin" = false ] && [ -z "$access_key_file" ]; then
+      if [ "$allow_insecure_http" = true ] || [ -n "$ca_cert" ] || [ -n "$proxy_url" ]; then
+        fail '--allow-insecure-http, --ca-cert and --proxy-url only apply to a new profile; also provide --server-url and the enrollment key'
+      fi
       if [ -f "$config_dir/profile.json" ] && [ ! -L "$config_dir/profile.json" ]; then
         "$release/tracera-agent" profile validate "$config_dir/profile.json" >/dev/null
         reuse_existing_profile=true

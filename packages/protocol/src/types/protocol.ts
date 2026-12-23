@@ -51,6 +51,10 @@ export type CollectResponseV2 = Readonly<{
   deliveryReceipt?: DeliveryReceiptV2;
 }>;
 
+/** What a client can rely on after reading a response; servers must still send a policy. */
+export type ParsedCollectResponseV2 = Omit<CollectResponseV2, "collectionPolicy"> &
+  Readonly<{ collectionPolicy: CollectionPolicyV2 | null }>;
+
 export type BeaconRequestV2 = Readonly<{
   schemaVersion: 2;
   accessKey?: string;

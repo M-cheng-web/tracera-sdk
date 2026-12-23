@@ -2,6 +2,7 @@ node_modules/
 packages/*/LICENSE
 packages/*/NOTICE
 dist/
+miniprogram_dist/
 coverage/
 /artifacts/
 .artifacts/

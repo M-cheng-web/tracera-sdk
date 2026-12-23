@@ -6,6 +6,7 @@ export default tseslint.config(
     ignores: [
       "**/node_modules/**",
       "**/dist/**",
+      "**/miniprogram_dist/**",
       "**/.next/**",
       "examples/next/next-env.d.ts",
       "**/.nuxt/**",

@@ -1,4 +1,5 @@
 import {
+  BACKGROUND_FLUSH_BUDGET_MS,
   TRACERA_RUNTIME_PLATFORM,
   createMiniAppCore,
   installMiniAppIntegrations,
@@ -289,7 +290,7 @@ function createBaseWeChatFacade(
     onAppShow: () => core.appForeground("app_show"),
     async onAppHide() {
       core.appBackground("app_hide");
-      await core.flush(1_000);
+      await core.flush(BACKGROUND_FLUSH_BUDGET_MS);
     },
     wrapRequest: <T extends MiniAppRequest>(requestFn: T): T =>
       integrations.wrapRequest(requestFn),
@@ -542,7 +543,7 @@ export function createTraceraWeChatMiniGame(
   const onHide = () => {
     if (destroyed) return;
     client.appBackground("host_hide");
-    void client.flush(1_000);
+    void client.flush(BACKGROUND_FLUSH_BUDGET_MS);
   };
   const lifecycleCleanups: Array<() => void> = [];
   if (typeof api.onShow === "function") {

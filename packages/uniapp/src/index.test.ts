@@ -87,6 +87,12 @@ function runtime(platform = "h5") {
 
 let client: UniAppClient | null = null;
 
+function events(reports: Array<Record<string, unknown>>, name: string) {
+  return reports
+    .flatMap((report) => report.events as Array<{ name: string }>)
+    .filter((event) => event.name === name);
+}
+
 afterEach(async () => {
   await client?.destroy();
   client = null;
@@ -684,5 +690,97 @@ describe("UniApp runtime", () => {
     expect(() => client!.setUser({ id: "after-destroy" })).not.toThrow();
     expect(client.getContext().userId).toBeUndefined();
     client = null;
+  });
+
+  it("goes inert instead of throwing when the host cannot be observed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const options = { serverUrl: "https://collector.test/api", accessKey: "public-key" };
+    client = createTraceraUniApp({ ...options, uni: {} as UniLike });
+    expect(client.track("ignored")).toEqual({ status: "dropped", reason: "collection_policy" });
+    await client.flush();
+    client.onAppShow();
+    expect(client.getStatus().requestInstrumentation).toBe("disabled");
+    expect(JSON.stringify(client.getDiagnostics())).toContain("UNI_RUNTIME_UNAVAILABLE");
+    expect(warn).toHaveBeenCalledTimes(1);
+    await client.destroy();
+    expect(client.track("late")).toEqual({ status: "rejected", reason: "client_destroyed" });
+  });
+
+  it.each(["mp-alipay", "mp-toutiao", "mp-baidu", "quickapp-webview"])(
+    "never guesses a phone platform for the unsupported target %s",
+    async (platform) => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const harness = runtime(platform);
+      const base = harness.uni.getSystemInfoSync!();
+      const request = harness.uni.request;
+      const uni: UniLike = {
+        ...harness.uni,
+        getSystemInfoSync: () => ({ ...base, platform: "ios", osName: "ios" }),
+      };
+      client = createTraceraUniApp({
+        uni,
+        serverUrl: "https://collector.test/api",
+        accessKey: "public-key",
+      });
+      client.track("ignored");
+      await client.flush();
+      expect(harness.reports).toHaveLength(0);
+      expect(uni.request).toBe(request);
+      expect(JSON.stringify(client.getDiagnostics())).toContain("UNI_PLATFORM_UNSUPPORTED");
+    },
+  );
+
+  it("does not claim to patch a stand-in for the host uni object", async () => {
+    const harness = runtime();
+    vi.stubGlobal("uni", { request: vi.fn() });
+    try {
+      client = createTraceraUniApp({
+        uni: harness.uni,
+        serverUrl: "https://collector.test/api",
+        accessKey: "public-key",
+      });
+      expect(client.getStatus().requestInstrumentation).toBe("readonly_host");
+      const request = wrapRequest(client, harness.uni.request);
+      request({ url: "https://api.test/a", success: () => undefined });
+      harness.business[0]!.success?.({ statusCode: 200, data: {} });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await client.flush();
+      expect(events(harness.reports, "http")).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports each app visibility change once when the host also calls manually", async () => {
+    const harness = runtime();
+    client = createTraceraUniApp({
+      uni: harness.uni,
+      serverUrl: "https://collector.test/api",
+      accessKey: "public-key",
+    });
+    harness.show();
+    client.onAppShow();
+    harness.hide();
+    await client.onAppHide();
+    harness.show();
+    await client.flush();
+    expect(events(harness.reports, "app_foreground")).toHaveLength(2);
+    expect(events(harness.reports, "app_background")).toHaveLength(1);
+  });
+
+  it("sends nothing that was queued before optOut", async () => {
+    const harness = runtime();
+    client = createTraceraUniApp({
+      uni: harness.uni,
+      serverUrl: "https://collector.test/api",
+      accessKey: "public-key",
+      batch: { flushIntervalMs: 250 },
+    });
+    client.track("before-opt-out");
+    client.optOut();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await client.flush();
+    await client.destroy();
+    expect(harness.reports).toHaveLength(0);
   });
 });

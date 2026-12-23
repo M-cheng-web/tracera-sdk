@@ -168,6 +168,23 @@ export function installUniRequestCollector(
     });
   }
 
+  // Tree-shaken H5 builds rewrite `uni.request` calls, so patching a stand-in
+  // object passed by the application would observe nothing.
+  const hostUni = (globalThis as { uni?: unknown }).uni;
+  if (hostUni && typeof hostUni === "object" && hostUni !== options.uni) {
+    options.warn(
+      "READONLY_HOST",
+      "The supplied uni object is not the host uni; use client.wrapRequest() to instrument requests.",
+    );
+    return Object.freeze({
+      wrapRequest,
+      status: "readonly_host" as const,
+      restore: () => {
+        active = false;
+      },
+    });
+  }
+
   const patchedRequest = wrapRequest(originalRequest);
   const patchResult = tryPatchHostMethod(runtime, "request", patchedRequest);
   if (!patchResult.ok) {

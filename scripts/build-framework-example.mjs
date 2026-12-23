@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pnpm } from "./pnpm.mjs";
 
 const workspaceRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runtime = process.argv[2];
@@ -45,7 +46,7 @@ await cleanup();
 let exitCode = 1;
 try {
   exitCode = await new Promise((resolveExit, reject) => {
-    const child = spawn("pnpm", ["exec", definition.command, "build"], {
+    const child = spawn(...pnpm("exec", definition.command, "build"), {
       cwd: definition.cwd,
       stdio: "inherit",
       env: { ...process.env, ...definition.env },

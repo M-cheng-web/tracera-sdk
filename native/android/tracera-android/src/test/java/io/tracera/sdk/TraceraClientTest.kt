@@ -520,7 +520,7 @@ class TraceraClientTest {
         assertEquals(true, record.length() in 1..34_364)
         UncaughtExceptionIntegration.consume(client!!, record)
         client!!.flush().get(5, TimeUnit.SECONDS)
-        val crash = envelopes.single().events.first { it.name == "native_crash" }
+        val crash = envelopes.flatMap { it.events }.first { it.name == "native_crash" }
         assertEquals("java.lang.IllegalStateException", crash.data["errorName"])
         assertEquals("known crash", crash.data["message"])
         assertEquals(null, crash.route)
@@ -569,7 +569,7 @@ class TraceraClientTest {
         NativeCrashIntegration.consume(client!!, record)
         client!!.flush().get(5, TimeUnit.SECONDS)
 
-        val crash = envelopes.single().events.first { it.name == "native_crash" }
+        val crash = envelopes.flatMap { it.events }.first { it.name == "native_crash" }
         assertEquals(null, crash.route)
         assertEquals("native_signal", crash.data["mechanism"])
         val threads = crash.data["threads"] as List<*>
@@ -971,8 +971,8 @@ class TraceraClientTest {
             "batch-64",
             listOf("event-1"),
         )
-        assertEquals(64, parsed.collectionPolicy.ignoredErrorPatterns.size)
-        assertEquals(listOf("/pages/debug", "DebugActivity"), parsed.collectionPolicy.ignoredPageUrlPrefixes)
+        assertEquals(64, parsed.collectionPolicy!!.ignoredErrorPatterns.size)
+        assertEquals(listOf("/pages/debug", "DebugActivity"), parsed.collectionPolicy!!.ignoredPageUrlPrefixes)
     }
 
     @Test

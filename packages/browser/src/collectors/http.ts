@@ -466,6 +466,7 @@ export function installHttpCollector(options: Readonly<{
   const originalSend = prototype.send;
   const originalSetRequestHeader = prototype.setRequestHeader;
   const xhrCleanups = new Set<() => void>();
+  const activeXhrCleanups = new WeakMap<XMLHttpRequest, () => void>();
   const states = new WeakMap<
     XMLHttpRequest,
     {
@@ -483,16 +484,23 @@ export function installHttpCollector(options: Readonly<{
     url: string | URL,
     ...rest: unknown[]
   ): void {
-    const sanitized = sanitizeUrl(String(url), location.href);
-    if (sanitized) {
-      states.set(this, {
-        method: method.toUpperCase(),
-        url: sanitized,
-        started: 0,
-        context: null,
-        terminal: null,
-        requestHeaders: new Map(),
-      });
+    try {
+      // Re-opening silently terminates the previous request.
+      activeXhrCleanups.get(this)?.();
+      states.delete(this);
+      const sanitized = sanitizeUrl(String(url), location.href);
+      if (sanitized) {
+        states.set(this, {
+          method: String(method).toUpperCase(),
+          url: sanitized,
+          started: 0,
+          context: null,
+          terminal: null,
+          requestHeaders: new Map(),
+        });
+      }
+    } catch {
+      // The native method reports invalid arguments to the host.
     }
     return Reflect.apply(originalOpen, this, [method, url, ...rest]);
   }
@@ -537,6 +545,7 @@ export function installHttpCollector(options: Readonly<{
         const occurredAt = Date.now();
         const durationMs = nowMonotonic() - state.started;
         const context = state.context;
+        let exposedHeaders: Set<string> | undefined;
         removeSdkListeners?.();
         if (!context) return;
         try {
@@ -554,6 +563,13 @@ export function installHttpCollector(options: Readonly<{
             transportState,
             getResponseHeader: (name) => {
               try {
+                // Browsers log an error for every unexposed cross-origin header.
+                exposedHeaders ??= new Set(
+                  this.getAllResponseHeaders()
+                    .split(/\r?\n/u)
+                    .map((line) => line.split(":", 1)[0]!.trim().toLowerCase()),
+                );
+                if (!exposedHeaders.has(name.toLowerCase())) return null;
                 return this.getResponseHeader(name);
               } catch {
                 return null;
@@ -572,9 +588,11 @@ export function installHttpCollector(options: Readonly<{
         this.removeEventListener("abort", aborted);
         this.removeEventListener("timeout", timedOut);
         this.removeEventListener("error", failed);
+        activeXhrCleanups.delete(this);
         if (removeSdkListeners) xhrCleanups.delete(removeSdkListeners);
       };
       xhrCleanups.add(removeSdkListeners);
+      activeXhrCleanups.set(this, removeSdkListeners);
       this.addEventListener("abort", aborted);
       this.addEventListener("timeout", timedOut);
       this.addEventListener("error", failed);
