@@ -77,6 +77,7 @@ type MessageKind = "success" | "error" | "info";
 
 const EXAMPLE_ROUTE = Object.freeze({
   ok: "/tracera-example-fixtures/ok",
+  slow: "/tracera-example-fixtures/slow",
   failure: "/tracera-example-fixtures/failure",
   businessFailure: "/tracera-example-fixtures/business-failure",
   assetScript: "/tracera-example-fixtures/asset-script",
@@ -193,7 +194,7 @@ export function mountSdkExample(
       <article class="card section-gap"><h3>有界错误压力验证</h3><div class="notice">这些按钮只验证队列与采集边界，不代表 SDK 会聚合或重试错误。</div><div class="actions"><button data-requires-client class="danger" data-action="batch-10">立即触发代码错误 10 条</button><button data-requires-client class="danger" data-action="batch-100">立即触发代码错误 100 条</button><button data-requires-client class="danger" data-action="batch-async-20">异步触发代码错误 20 条</button><button data-requires-client class="danger" data-action="batch-async-100">异步触发代码错误 100 条</button><button data-requires-client class="danger" data-action="batch-mixed-10">异步触发 reject、code、console 各 10 条</button></div></article>`;
   const requestMarkup = isUniApp
     ? `<article class="card"><h3>UniApp request</h3><div class="actions"><button data-requires-client class="success" data-action="uni-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="uni-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="uni-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="uni-post-fail">异常请求 POST</button><button data-requires-client class="danger" data-action="uni-business-fail">HTTP 200 业务失败</button></div></article>`
-    : `<article class="card"><h3>Axios</h3><div class="actions"><button data-requires-client class="success" data-action="axios-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="axios-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="axios-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="axios-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>XHR</h3><div class="actions"><button data-requires-client class="success" data-action="xhr-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="xhr-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="xhr-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="xhr-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>Fetch</h3><div class="actions"><button data-requires-client class="success" data-action="fetch-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="fetch-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="fetch-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="fetch-post-fail">异常请求 POST</button><button data-requires-client class="danger" data-action="fetch-business-fail">HTTP 200 业务失败</button><button data-requires-client data-action="http-abort">Abort</button></div></article>`;
+    : `<article class="card"><h3>Axios</h3><div class="actions"><button data-requires-client class="success" data-action="axios-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="axios-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="axios-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="axios-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>XHR</h3><div class="actions"><button data-requires-client class="success" data-action="xhr-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="xhr-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="xhr-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="xhr-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>Fetch</h3><div class="actions"><button data-requires-client class="success" data-action="fetch-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="fetch-post-ok">正常请求 POST</button><button data-requires-client data-action="fetch-get-slow">慢请求 GET (3.2s)</button><button data-requires-client class="danger" data-action="fetch-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="fetch-post-fail">异常请求 POST</button><button data-requires-client class="danger" data-action="fetch-business-fail">HTTP 200 业务失败</button><button data-requires-client data-action="http-abort">Abort</button></div></article>`;
   const browserPagesMarkup = isUniApp
     ? ""
     : `<section class="page" data-page="clicks" hidden><div class="page-head"><h2>监控 - 点击事件</h2><div class="muted">验证声明式父级查找、最近节点、注册式追踪和未埋点反向用例。</div></div><div class="click-grid">
@@ -222,7 +223,7 @@ export function mountSdkExample(
               <article class="card"><h3>Admin 创建参数</h3><div class="facts"><strong>应用名称</strong><span class="mono">SDK Example ${html(entry.title)}</span><strong>项目类型</strong><span class="mono">${html(entry.projectType)}</span><strong>环境</strong><span class="mono">development</span><strong>服务名</strong><span class="mono">sdk-example-${html(entry.id)}</span><strong>接入 ID</strong><span class="mono">${html(entry.accessKey)}</span></div></article>
               <article class="card"><h3>运行状态</h3><div class="status" data-status>正在初始化 SDK…</div><div class="facts"><strong>Core</strong><span data-core-state>--</span><strong>Client ID</strong><span class="mono" data-client-id>--</span><strong>Session ID</strong><span class="mono" data-session-id>--</span><strong>View ID</strong><span class="mono" data-view-id>--</span><strong>队列</strong><span data-queue>--</span><strong>Beacon</strong><span data-beacon>--</span><strong>SDK 诊断</strong><span data-sdk-diagnostics>--</span></div></article>
               <article class="card full"><h3>本地接入配置</h3><div class="grid"><div class="field"><label for="server-url">SDK serverUrl</label><input id="server-url" value="${html(optionValue(entry, "serverUrl"))}"></div><div class="field"><label for="access-key">Access Key</label><input id="access-key" value="${html(optionValue(entry, "accessKey"))}"></div></div><div class="actions"><button class="primary" data-action="mount">挂载 SDK</button><button data-action="unmount">卸载 SDK</button><button data-action="defaults">恢复本地默认值</button><button data-requires-client data-action="flush">立即 flush</button><button data-requires-client data-action="custom">自定义事件</button><button data-requires-client data-action="metric">自定义指标</button></div></article>
-              <article class="card"><h3>身份与会话</h3><div class="actions"><button data-requires-client data-action="identity">设置用户与标签</button><button data-requires-client data-action="anonymous">恢复匿名身份</button><button data-requires-client data-action="session">重置 Session</button></div></article>
+              <article class="card"><h3>身份与会话</h3><div class="actions"><button data-requires-client data-action="identity">设置用户与标签</button><button data-requires-client data-action="anonymous">恢复匿名身份</button><button data-requires-client data-action="session">重置 Session</button><button data-requires-client class="primary" data-action="diagnosis-journey">访问诊断全流程演练</button></div></article>
               <article class="card"><h3>官方插件</h3>${pluginMarkup}</article>
               <article class="card full"><h3>标准事件目录</h3><div class="event-catalog"><span><strong>view</strong>：页面与停留</span><span><strong>error</strong>：错误事实</span><span><strong>interaction</strong>：点击、曝光</span><span><strong>network</strong>：请求事实</span><span><strong>performance</strong>：资源与体验</span><span><strong>custom</strong>：业务扩展事件</span></div></article>
             </div></section>
@@ -601,6 +602,10 @@ export function mountSdkExample(
           const page = path.slice(prefix.length);
           if (/^manual-\d+$/u.test(page)) return { key: prefix + "manual-:id", name: "示例详情" };
           if (page === "home") return { key: prefix + "home", name: "示例首页" };
+          if (page === "products") return { key: prefix + "products", name: "商品列表" };
+          if (page === "cart") return { key: prefix + "cart", name: "购物车" };
+          if (page === "checkout") return { key: prefix + "checkout", name: "结账页" };
+          if (page === "orders") return { key: prefix + "orders", name: "订单中心" };
         },
         async checkRequest(context) {
           if (
@@ -1001,6 +1006,11 @@ export function mountSdkExample(
       showMessage("已发起 HTTP 200 业务失败请求");
       return;
     }
+    if (action === "fetch-get-slow") {
+      hostRequest("fetch slow GET", "fetch", "GET", EXAMPLE_ROUTE.slow);
+      showMessage("已发起慢请求 GET（约 3.2 秒）", "info");
+      return;
+    }
     if (action === "http-abort") {
       const controller = new AbortController();
       const request = fetch(EXAMPLE_ROUTE.ok, { signal: controller.signal });
@@ -1155,6 +1165,74 @@ export function mountSdkExample(
     }
     if (action === "session") {
       showCommandResult(client.resetSession(), "已重置 Session");
+      return;
+    }
+    if (action === "diagnosis-journey") {
+      const journeyBtn = button;
+      journeyBtn.disabled = true;
+      const runGeneration = generation;
+      const waitStep = (ms: number) =>
+        new Promise<boolean>((resolve) => {
+          scheduleExampleTask(() => {
+            resolve(!disposed && runGeneration === generation && Boolean(active));
+          }, ms);
+        });
+      void (async () => {
+        try {
+          showMessage("正在执行访问诊断全流程演练（约 9 秒）…", "info", 3_000);
+          client.setUser(null);
+          client.resetSession();
+          if (supportsPlugins && pluginStates.get("record-screen") !== "enabled") {
+            await enablePlugin("record-screen", runGeneration, false);
+          }
+          const firstSessionId = client.getContext().sessionId;
+          reportExampleRoute(`/${entry.id}/products`);
+          client.track("browse_catalog", { category: "featured" });
+          hostRequest("journey catalog GET", "fetch", "GET", EXAMPLE_ROUTE.ok);
+          if (!(await waitStep(1_600))) return;
+
+          reportExampleRoute(`/${entry.id}/cart`);
+          if (!(await waitStep(400))) return;
+          client.setUser({
+            id: `diagnosis-demo-${entry.id}`,
+            name: `林晓 (${entry.title})`,
+          });
+          client.setTags({ journey: "diagnosis-demo", exampleId: entry.id });
+          for (let idx = 1; idx <= 5; idx += 1) {
+            client.track("cart_adjust_qty", { step: idx });
+          }
+          hostRequest("journey slow quote", "fetch", "GET", EXAMPLE_ROUTE.slow);
+          if (!(await waitStep(3_500))) return;
+
+          reportExampleRoute(`/${entry.id}/checkout`);
+          hostRequest("journey checkout fail", "fetch", "POST", EXAMPLE_ROUTE.failure);
+          client.track("submit_order", { attempt: 1 });
+          if (!(await waitStep(450))) return;
+          window.dispatchEvent(
+            new ErrorEvent("error", {
+              error: new Error(`Checkout payment gateway timeout (${entry.id})`),
+              message: `Checkout payment gateway timeout (${entry.id})`,
+            }),
+          );
+          if (!(await waitStep(1_200))) return;
+          await client.flush();
+
+          client.resetSession();
+          const secondSessionId = client.getContext().sessionId;
+          reportExampleRoute(`/${entry.id}/orders`);
+          client.track("view_order_status", { retry: true });
+          hostRequest("journey orders GET", "fetch", "GET", EXAMPLE_ROUTE.ok);
+          if (!(await waitStep(1_300))) return;
+          reportExampleRoute(`/${entry.id}/home`);
+          await client.flush();
+
+          status.textContent = `演练完成 · 用户 diagnosis-demo-${entry.id} · 会话 ${firstSessionId} / ${secondSessionId}`;
+          showMessage("访问诊断全流程演练已完成并上报", "success", 3_500);
+        } finally {
+          journeyBtn.disabled = false;
+          syncLifecycleControls();
+        }
+      })();
       return;
     }
     if (action === "flush") {

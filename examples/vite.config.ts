@@ -49,6 +49,14 @@ export default defineConfig({
           response.setHeader("content-type", "application/json");
           response.end(JSON.stringify({ ok: true, source: "sdk-example" }));
         });
+        server.middlewares.use("/tracera-example-fixtures/slow", (_request, response) => {
+          setTimeout(() => {
+            if (response.writableEnded) return;
+            response.statusCode = 200;
+            response.setHeader("content-type", "application/json");
+            response.end(JSON.stringify({ ok: true, slow: true, source: "sdk-example" }));
+          }, 3_200);
+        });
         server.middlewares.use("/tracera-example-fixtures/failure", (_request, response) => {
           response.statusCode = 503;
           response.setHeader("content-type", "application/json");
