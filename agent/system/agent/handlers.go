@@ -39,6 +39,7 @@ func detailFailure(err error) error {
 
 // HandlerContext provides context for request handlers
 type HandlerContext struct {
+	Ctx         context.Context
 	Client      *WebSocketClient
 	Agent       *Agent
 	Request     *common.HubRequest[cbor.RawMessage]
@@ -46,6 +47,14 @@ type HandlerContext struct {
 	HubVerified bool
 	// SendResponse abstracts how a handler sends outbound WebSocket responses.
 	SendResponse func(data any, requestID *uint32) error
+}
+
+// Context returns the connection-scoped context, falling back to context.Background().
+func (hctx *HandlerContext) Context() context.Context {
+	if hctx != nil && hctx.Ctx != nil {
+		return hctx.Ctx
+	}
+	return context.Background()
 }
 
 // RequestHandler defines the interface for handling specific websocket request types
@@ -170,7 +179,7 @@ func (h *GetContainerLogsHandler) Handle(hctx *HandlerContext) error {
 		return errDetailUnsupported
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), dockerLogsTimeout)
+	ctx, cancel := context.WithTimeout(hctx.Context(), dockerLogsTimeout)
 	defer cancel()
 	result, err := hctx.Agent.dockerManager.getLogsWithOptions(ctx, ContainerLogQueryOptions{
 		ContainerID:  req.ContainerID,
@@ -230,7 +239,7 @@ func (h *GetContainerInfoHandler) Handle(hctx *HandlerContext) error {
 		return errDetailUnsupported
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(hctx.Context(), 5*time.Second)
 	defer cancel()
 	info, err := hctx.Agent.dockerManager.getContainerInfo(ctx, req.ContainerID)
 	if err != nil {
@@ -268,13 +277,17 @@ func (h *GetSmartDataHandler) Handle(hctx *HandlerContext) error {
 		complete, err := hctx.Agent.smartManager.Refresh(false)
 		result <- refreshResult{complete, err}
 	}()
+	timer := time.NewTimer(8 * time.Second)
+	defer timer.Stop()
 	select {
 	case value := <-result:
 		if value.err != nil {
 			return detailFailure(value.err)
 		}
 		return hctx.SendResponse(smart.SmartDataResponse{Data: hctx.Agent.smartManager.GetCurrentData(), Complete: value.complete}, hctx.RequestID)
-	case <-time.After(8 * time.Second):
+	case <-hctx.Context().Done():
+		return errDetailFailed
+	case <-timer.C:
 		return errDetailFailed
 	}
 }
@@ -297,7 +310,7 @@ func (h *GetSystemdInfoHandler) Handle(hctx *HandlerContext) error {
 		return errDetailUnsupported
 	}
 
-	details, err := hctx.Agent.systemdManager.getServiceDetails(req.ServiceName)
+	details, err := hctx.Agent.systemdManager.getServiceDetails(hctx.Context(), req.ServiceName)
 	if err != nil {
 		return detailFailure(err)
 	}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
@@ -29,14 +30,89 @@ import (
 const (
 	// Keep the connection alive long enough for a slow collection cycle to
 	// finish before the hub considers the agent disconnected.
-	wsDeadline          = 120 * time.Second
-	maxHubFrameBytes    = 1 << 20
-	challengeNonceBytes      = 32
-	challengeDomain          = "tracera-agent-challenge-v2"
-	agentNonceHeader        = "X-Tracera-Agent-Nonce"
-	agentMachineIDHeader    = "X-Tracera-Machine-Id"
-	allowInsecureHttpHeader = "X-Tracera-Allow-Insecure-Http"
+	wsDeadline                = 120 * time.Second
+	maxHubFrameBytes          = 1 << 20
+	maxConcurrentSlowHandlers = 4
+	challengeNonceBytes       = 32
+	challengeDomain           = "tracera-agent-challenge-v2"
+	agentNonceHeader          = "X-Tracera-Agent-Nonce"
+	agentMachineIDHeader      = "X-Tracera-Machine-Id"
+	allowInsecureHttpHeader   = "X-Tracera-Allow-Insecure-Http"
 )
+
+type wsConnection struct {
+	conn    *gws.Conn
+	writeMu sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
+	slowSem chan struct{}
+}
+
+func newWsConnection(conn *gws.Conn) *wsConnection {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &wsConnection{
+		conn:    conn,
+		ctx:     ctx,
+		cancel:  cancel,
+		slowSem: make(chan struct{}, maxConcurrentSlowHandlers),
+	}
+}
+
+func (c *wsConnection) writeMessage(opcode gws.Opcode, payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.conn.WriteMessage(opcode, payload)
+}
+
+func (c *wsConnection) writePong(payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.conn.WritePong(payload)
+}
+
+func (c *wsConnection) writeClose(code uint16, reason []byte) error {
+	c.cancel()
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return c.conn.WriteClose(code, reason)
+}
+
+func (c *wsConnection) sendMessage(data any) error {
+	encoded, err := cbor.Marshal(data)
+	if err != nil {
+		return err
+	}
+	if len(encoded) > maxHubFrameBytes {
+		return errors.New("Agent response exceeds protocol frame limit")
+	}
+	err = c.writeMessage(gws.OpcodeBinary, encoded)
+	if err != nil {
+		// If writing fails (e.g., broken pipe due to network issues),
+		// close this connection to trigger reconnection logic (#1263).
+		_ = c.writeClose(1000, nil)
+	}
+	return err
+}
+
+func (c *wsConnection) sendResponse(data any, requestID *uint32) error {
+	if requestID == nil {
+		return errors.New("request id is required")
+	}
+	response, err := newAgentResponse(data, requestID)
+	if err != nil {
+		return err
+	}
+	return c.sendMessage(response)
+}
+
+func isAsyncSlowAction(action common.WebSocketAction) bool {
+	switch action {
+	case common.GetContainerLogs, common.GetContainerInfo, common.GetSmartData, common.GetSystemdInfo:
+		return true
+	default:
+		return false
+	}
+}
 
 var errNoConnectionProfile = errors.New("Agent connection profile is not configured")
 
@@ -44,18 +120,20 @@ var errNoConnectionProfile = errors.New("Agent connection profile is not configu
 // It handles authentication, message routing, and connection lifecycle management.
 type WebSocketClient struct {
 	gws.BuiltinEventHandler
-	options            *gws.ClientOption                   // WebSocket client configuration options
-	agent              *Agent                              // Reference to the parent agent
-	Conn               *gws.Conn                           // Active WebSocket connection
-	hubURL             *url.URL                            // Parsed hub URL for connection
-	accessKey          string                              // Fixed system access key used for Hub authentication
-	systemID           string                              // Internal system identity resolved during bootstrap
-	fingerprint        string                              // System fingerprint for identification
-	machineID          string                              // Live host-bound machine identity for clone/takeover detection
-	hubRequest         *common.HubRequest[cbor.RawMessage] // Reusable request structure for message parsing
-	lastConnectAttempt time.Time                           // Timestamp of last connection attempt
-	readDone           chan struct{}                       // Old callbacks finish before the next connection
-	hubVerified        atomic.Bool                         // Verification is reset for every connection
+	options            *gws.ClientOption // WebSocket client configuration options
+	agent              *Agent            // Reference to the parent agent
+	Conn               *gws.Conn         // Active WebSocket connection
+	connMu             sync.Mutex
+	healthMu           sync.Mutex        // Serializes health file Update vs OnClose CleanUp
+	activeConn         *wsConnection     // Per-connection write lock, cancellation context, and slow-query semaphore
+	hubURL             *url.URL      // Parsed hub URL for connection
+	accessKey          string        // Fixed system access key used for Hub authentication
+	systemID           string        // Internal system identity resolved during bootstrap
+	fingerprint        string        // System fingerprint for identification
+	machineID          string        // Live host-bound machine identity for clone/takeover detection
+	lastConnectAttempt time.Time     // Timestamp of last connection attempt
+	readDone           chan struct{} // Old callbacks finish before the next connection
+	hubVerified        atomic.Bool   // Verification is reset for every connection
 	challengeMu        sync.Mutex
 	connectionNonce    []byte
 	lastChallengeNonce []byte
@@ -88,7 +166,6 @@ func newWebSocketClient(agent *Agent) (client *WebSocketClient, err error) {
 	client.systemID = agent.connectionProfile.SystemID
 
 	client.agent = agent
-	client.hubRequest = &common.HubRequest[cbor.RawMessage]{}
 	client.fingerprint, err = agent.getFingerprint()
 	if err != nil {
 		return nil, fmt.Errorf("persistent fingerprint: %w", err)
@@ -183,7 +260,8 @@ func (client *WebSocketClient) Connect() (err error) {
 	client.getOptions().RequestHeader.Set(agentNonceHeader, base64.RawURLEncoding.EncodeToString(connectionNonce))
 
 	var response *http.Response
-	client.Conn, response, err = gws.NewClient(client, client.getOptions())
+	var conn *gws.Conn
+	conn, response, err = gws.NewClient(client, client.getOptions())
 	if err != nil {
 		if response != nil {
 			if isRecoverableAccessPauseResponse(response) {
@@ -196,10 +274,43 @@ func (client *WebSocketClient) Connect() (err error) {
 		return err
 	}
 
+	wsConn := newWsConnection(conn)
+	client.connMu.Lock()
+	client.Conn = conn
+	client.activeConn = wsConn
+	client.connMu.Unlock()
+
 	client.readDone = make(chan struct{})
-	go func() { defer close(client.readDone); client.Conn.ReadLoop() }()
+	go func() { defer close(client.readDone); conn.ReadLoop() }()
 
 	return nil
+}
+
+func (client *WebSocketClient) connectionFor(conn *gws.Conn) *wsConnection {
+	if conn == nil {
+		return nil
+	}
+	client.connMu.Lock()
+	defer client.connMu.Unlock()
+	if client.Conn != conn {
+		return nil
+	}
+	if client.activeConn == nil || client.activeConn.conn != conn {
+		client.activeConn = newWsConnection(conn)
+	}
+	return client.activeConn
+}
+
+func (client *WebSocketClient) currentConnection() *wsConnection {
+	client.connMu.Lock()
+	defer client.connMu.Unlock()
+	if client.Conn == nil {
+		return nil
+	}
+	if client.activeConn == nil || client.activeConn.conn != client.Conn {
+		client.activeConn = newWsConnection(client.Conn)
+	}
+	return client.activeConn
 }
 
 // OnOpen handles WebSocket connection establishment.
@@ -211,19 +322,36 @@ func (client *WebSocketClient) OnOpen(conn *gws.Conn) {
 // OnClose handles WebSocket connection closure.
 // It logs the closure reason and notifies the connection manager.
 func (client *WebSocketClient) OnClose(conn *gws.Conn, err error) {
-	if conn != client.Conn {
+	client.connMu.Lock()
+	isCurrent := conn == client.Conn
+	var closedConn *wsConnection
+	if client.activeConn != nil && client.activeConn.conn == conn {
+		closedConn = client.activeConn
+		client.activeConn = nil
+	}
+	client.connMu.Unlock()
+
+	if closedConn != nil {
+		closedConn.cancel()
+	}
+	if !isCurrent {
 		return
 	}
 	client.hubVerified.Store(false)
-	if cleanupErr := health.CleanUp(); cleanupErr != nil {
+	client.healthMu.Lock()
+	cleanupErr := health.CleanUp()
+	client.healthMu.Unlock()
+	if cleanupErr != nil {
 		slog.Warn("clear connection health", "err", cleanupErr)
 	}
 	if err != nil {
 		slog.Warn("Connection closed", "err", strings.TrimPrefix(err.Error(), "gws: "))
 	}
-	select {
-	case client.agent.connectionManager.eventChan <- closeEvent(err):
-	default:
+	if client.agent != nil && client.agent.connectionManager != nil && client.agent.connectionManager.eventChan != nil {
+		select {
+		case client.agent.connectionManager.eventChan <- closeEvent(err):
+		default:
+		}
 	}
 }
 
@@ -248,18 +376,19 @@ func closeEvent(err error) ConnectionEvent {
 // It decodes CBOR messages and routes them to appropriate handlers.
 func (client *WebSocketClient) OnMessage(conn *gws.Conn, message *gws.Message) {
 	defer message.Close()
-	if conn != client.Conn {
+	wsConn := client.connectionFor(conn)
+	if wsConn == nil {
 		return
 	}
 	conn.SetDeadline(time.Now().Add(wsDeadline))
 
 	if message.Opcode != gws.OpcodeBinary {
-		_ = conn.WriteClose(1003, []byte("binary CBOR required"))
+		_ = wsConn.writeClose(1003, []byte("binary CBOR required"))
 		return
 	}
 	payload := message.Data.Bytes()
 	if len(payload) == 0 || len(payload) > maxHubFrameBytes {
-		_ = conn.WriteClose(1009, []byte("invalid frame size"))
+		_ = wsConn.writeClose(1009, []byte("invalid frame size"))
 		return
 	}
 
@@ -267,21 +396,68 @@ func (client *WebSocketClient) OnMessage(conn *gws.Conn, message *gws.Message) {
 
 	err := decodeHubFrame(payload, &HubRequest)
 	if err != nil {
-		_ = conn.WriteClose(1007, []byte("invalid CBOR"))
+		_ = wsConn.writeClose(1007, []byte("invalid CBOR"))
 		return
 	}
 
-	if err := client.handleHubRequest(&HubRequest, HubRequest.Id); err != nil {
+	// Dispatch slow on-demand detail actions onto a bounded non-blocking concurrency pool
+	// (max 4, zero wait queue) so GetData metric polls and Ping/Pong heartbeats are never
+	// head-of-line blocked and no queued request can outlive the Hub's 15s command deadline.
+	if isAsyncSlowAction(HubRequest.Action) && client.hubVerified.Load() {
+		select {
+		case wsConn.slowSem <- struct{}{}:
+			idCopy := *HubRequest.Id
+			reqCopy := common.HubRequest[cbor.RawMessage]{
+				Action: HubRequest.Action,
+				Data:   append(cbor.RawMessage(nil), HubRequest.Data...),
+				Id:     &idCopy,
+			}
+			go client.runSlowHubRequest(wsConn, &reqCopy)
+		default:
+			_ = wsConn.sendMessage(newAgentErrorResponse(errDetailFailed, HubRequest.Id))
+		}
+		return
+	}
+
+	if err := client.handleHubRequestForConn(wsConn, &HubRequest, HubRequest.Id); err != nil {
 		if HubRequest.Id != nil {
-			_ = client.sendMessage(newAgentErrorResponse(err, HubRequest.Id))
+			_ = wsConn.sendMessage(newAgentErrorResponse(err, HubRequest.Id))
 		}
 		var remoteFailure requestFailure
 		if !client.hubVerified.Load() || !errors.As(err, &remoteFailure) {
-			_ = conn.WriteClose(1008, []byte("request rejected"))
+			_ = wsConn.writeClose(1008, []byte("request rejected"))
 		}
 	} else if client.hubVerified.Load() {
-		if err := health.Update(); err != nil {
-			_ = conn.WriteClose(1011, []byte("health persistence failed"))
+		if err := client.updateHealthIfActive(wsConn); err != nil {
+			_ = wsConn.writeClose(1011, []byte("health persistence failed"))
+		}
+	}
+}
+
+func (client *WebSocketClient) updateHealthIfActive(wsConn *wsConnection) error {
+	client.healthMu.Lock()
+	defer client.healthMu.Unlock()
+	if wsConn == nil || wsConn.ctx.Err() != nil || !client.hubVerified.Load() || client.connectionFor(wsConn.conn) != wsConn {
+		return nil
+	}
+	return health.Update()
+}
+
+func (client *WebSocketClient) runSlowHubRequest(wsConn *wsConnection, req *common.HubRequest[cbor.RawMessage]) {
+	defer func() { <-wsConn.slowSem }()
+	if wsConn.ctx.Err() != nil {
+		return
+	}
+	if err := client.handleHubRequestForConn(wsConn, req, req.Id); err != nil {
+		if wsConn.ctx.Err() != nil {
+			return
+		}
+		if req.Id != nil {
+			_ = wsConn.sendMessage(newAgentErrorResponse(err, req.Id))
+		}
+		var remoteFailure requestFailure
+		if !client.hubVerified.Load() || !errors.As(err, &remoteFailure) {
+			_ = wsConn.writeClose(1008, []byte("request rejected"))
 		}
 	}
 }
@@ -289,14 +465,15 @@ func (client *WebSocketClient) OnMessage(conn *gws.Conn, message *gws.Message) {
 // OnPing handles WebSocket ping frames.
 // It responds with a pong and updates the connection deadline.
 func (client *WebSocketClient) OnPing(conn *gws.Conn, message []byte) {
-	if conn != client.Conn {
+	wsConn := client.connectionFor(conn)
+	if wsConn == nil {
 		return
 	}
 	conn.SetDeadline(time.Now().Add(wsDeadline))
-	conn.WritePong(message)
+	_ = wsConn.writePong(message)
 	if client.hubVerified.Load() {
-		if err := health.Update(); err != nil {
-			_ = conn.WriteClose(1011, []byte("health persistence failed"))
+		if err := client.updateHealthIfActive(wsConn); err != nil {
+			_ = wsConn.writeClose(1011, []byte("health persistence failed"))
 		}
 	}
 }
@@ -367,43 +544,51 @@ func (client *WebSocketClient) verifyChallenge(signature []byte, nonce []byte) (
 // Close closes the WebSocket connection gracefully.
 // This method is safe to call multiple times.
 func (client *WebSocketClient) Close() {
-	if client.Conn != nil {
-		_ = client.Conn.WriteClose(1000, nil)
+	client.connMu.Lock()
+	wsConn := client.activeConn
+	conn := client.Conn
+	client.connMu.Unlock()
+
+	if wsConn != nil {
+		_ = wsConn.writeClose(1000, nil)
+	} else if conn != nil {
+		_ = conn.WriteClose(1000, nil)
 	}
 }
 
 // handleHubRequest routes the request to the appropriate handler using the handler registry.
 func (client *WebSocketClient) handleHubRequest(msg *common.HubRequest[cbor.RawMessage], requestID *uint32) error {
+	return client.handleHubRequestForConn(client.currentConnection(), msg, requestID)
+}
+
+func (client *WebSocketClient) handleHubRequestForConn(wsConn *wsConnection, msg *common.HubRequest[cbor.RawMessage], requestID *uint32) error {
 	if requestID == nil {
 		return errors.New("request id is required")
 	}
+	reqCtx := context.Background()
+	sendFn := client.sendResponse
+	if wsConn != nil {
+		reqCtx = wsConn.ctx
+		sendFn = wsConn.sendResponse
+	}
 	ctx := &HandlerContext{
+		Ctx:          reqCtx,
 		Client:       client,
 		Agent:        client.agent,
 		Request:      msg,
 		RequestID:    requestID,
 		HubVerified:  client.hubVerified.Load(),
-		SendResponse: client.sendResponse,
+		SendResponse: sendFn,
 	}
 	return client.agent.handlerRegistry.Handle(ctx)
 }
 
 // sendMessage encodes the given data to CBOR and sends it as a binary message over the WebSocket connection to the hub.
 func (client *WebSocketClient) sendMessage(data any) error {
-	bytes, err := cbor.Marshal(data)
-	if err != nil {
-		return err
+	if wsConn := client.currentConnection(); wsConn != nil {
+		return wsConn.sendMessage(data)
 	}
-	if len(bytes) > maxHubFrameBytes {
-		return errors.New("Agent response exceeds protocol frame limit")
-	}
-	err = client.Conn.WriteMessage(gws.OpcodeBinary, bytes)
-	if err != nil {
-		// If writing fails (e.g., broken pipe due to network issues),
-		// close the connection to trigger reconnection logic (#1263)
-		client.Close()
-	}
-	return err
+	return errors.New("WebSocket connection is not active")
 }
 
 // hubDecoder enforces structural limits (duplicate keys, nesting depth, array/map

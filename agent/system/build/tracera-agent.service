@@ -19,6 +19,14 @@ ReadWritePaths=/var/lib/tracera-agent
 ReadOnlyPaths=/etc/tracera-agent
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Conservative probe resource guardrails (MemoryHigh/MemoryMax require cgroup v2 / systemd >= 231;
+# older systemd releases such as CentOS 7 v219 safely log a warning and ignore unknown keys).
+MemoryAccounting=true
+MemoryHigh=192M
+MemoryMax=256M
+CPUAccounting=true
+CPUQuota=50%
+TasksMax=64
 
 [Install]
 WantedBy=multi-user.target

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -18,13 +19,13 @@ func TestNewSystemdManager(t *testing.T) {
 func TestSystemdManagerGetServiceDetails(t *testing.T) {
 	manager := &systemdManager{}
 
-	result, err := manager.getServiceDetails("any-service")
+	result, err := manager.getServiceDetails(context.Background(), "any-service")
 	assert.Error(t, err)
 	assert.ErrorIs(t, err, errors.ErrUnsupported)
 	assert.Nil(t, result)
 
 	// Test with empty service name
-	result, err = manager.getServiceDetails("")
+	result, err = manager.getServiceDetails(context.Background(), "")
 	assert.Error(t, err)
 	assert.ErrorIs(t, err, errors.ErrUnsupported)
 	assert.Nil(t, result)

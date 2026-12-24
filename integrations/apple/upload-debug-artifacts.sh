@@ -1,7 +1,26 @@
 #!/bin/sh
 set -eu
 
-: "${TRACERA_ARTIFACTS_CLI:?set TRACERA_ARTIFACTS_CLI}"
+if [ -z "${TRACERA_ARTIFACTS_CLI:-}" ]; then
+  script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+  case "$(uname -s)" in
+    Darwin) host_os=darwin ;;
+    Linux) host_os=linux ;;
+    *) host_os= ;;
+  esac
+  case "$(uname -m)" in
+    arm64|aarch64) host_arch=arm64 ;;
+    x86_64|amd64) host_arch=amd64 ;;
+    *) host_arch= ;;
+  esac
+  if [ -n "$host_os" ] && [ -n "$host_arch" ] && [ -x "$script_dir/tracera-artifacts-${host_os}-${host_arch}" ]; then
+    TRACERA_ARTIFACTS_CLI="$script_dir/tracera-artifacts-${host_os}-${host_arch}"
+  elif [ -x "$script_dir/tracera-artifacts" ]; then
+    TRACERA_ARTIFACTS_CLI="$script_dir/tracera-artifacts"
+  fi
+fi
+
+: "${TRACERA_ARTIFACTS_CLI:?set TRACERA_ARTIFACTS_CLI or place tracera-artifacts-<os>-<arch> next to upload-debug-artifacts.sh}"
 : "${TRACERA_SERVER_URL:?set TRACERA_SERVER_URL}"
 : "${TRACERA_SYMBOL_KEY:?set TRACERA_SYMBOL_KEY (sym_...)}"
 : "${DWARF_DSYM_FOLDER_PATH:?Xcode must provide DWARF_DSYM_FOLDER_PATH}"

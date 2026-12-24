@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -36,7 +37,7 @@ func (sm *systemdManager) snapshot() ([]*systemd.Service, uint16, uint16, time.T
 	return nil, 0, 0, time.Time{}, false
 }
 
-func (sm *systemdManager) getServiceDetails(string) (systemd.ServiceDetails, error) {
+func (sm *systemdManager) getServiceDetails(context.Context, string) (systemd.ServiceDetails, error) {
 	return nil, errors.ErrUnsupported
 }
 
