@@ -90,6 +90,7 @@ function harness(
   };
   let appDefinition: Record<string, unknown> | undefined;
   let pageDefinition: Record<string, unknown> | undefined;
+  let componentDefinition: Record<string, unknown> | undefined;
   const globals = {
     App(definition: Record<string, unknown>) {
       appDefinition = definition;
@@ -97,6 +98,10 @@ function harness(
     },
     Page(definition: Record<string, unknown>) {
       pageDefinition = definition;
+      return definition;
+    },
+    Component(definition: Record<string, unknown>) {
+      componentDefinition = definition;
       return definition;
     },
   };
@@ -116,6 +121,7 @@ function harness(
     task,
     appDefinition: () => appDefinition,
     pageDefinition: () => pageDefinition,
+    componentDefinition: () => componentDefinition,
   };
 }
 
@@ -1018,5 +1024,111 @@ describe("WeChat host boundaries", () => {
     await active.flush();
     await active.destroy();
     expect(h.reports).toHaveLength(before);
+  });
+
+  it("tracks Component()-constructed pages without firing page events for ordinary UI sub-components", async () => {
+    const h = harness();
+    const originalComponent = h.globals.Component;
+    const miniapp = createTraceraWeChatMiniApp({
+      wx: h.api,
+      globals: h.globals,
+      serverUrl: "https://collector.test/api",
+      accessKey: "public-key",
+      batch: { flushIntervalMs: 60_000 },
+      hooks: {
+        resolvePageIdentity: ({ route }) =>
+          route ? { key: `/${route}`, name: `页面 ${route}` } : undefined,
+      },
+    });
+    client = miniapp;
+    expect(h.globals.Component).not.toBe(originalComponent);
+
+    // 1) Component()-based page (runtime `this.route` is populated)
+    let originalLoadCalled = false;
+    h.globals.Component({
+      methods: {
+        onLoad() {
+          originalLoadCalled = true;
+        },
+      },
+    });
+    const componentPageDef = h.componentDefinition();
+    const pageMethods = componentPageDef?.methods as Record<
+      string,
+      ((this: Record<string, unknown>) => void) | undefined
+    >;
+    const pageInstance = {
+      route: "pages/detail/index",
+      is: "pages/detail/index",
+    };
+    pageMethods.onLoad?.call(pageInstance);
+    pageMethods.onShow?.call(pageInstance);
+    pageMethods.onReady?.call(pageInstance);
+    expect(originalLoadCalled).toBe(true);
+    expect(miniapp.getContext().route).toBe("pages/detail/index");
+    expect(miniapp.getContext().pageIdentity).toEqual({
+      key: "/pages/detail/index",
+      name: "页面 pages/detail/index",
+    });
+
+    // 2) Ordinary UI sub-component (runtime `this.route` is absent) must NOT emit PV or close active page
+    h.globals.Component({ methods: {} });
+    const childMethods = h.componentDefinition()?.methods as Record<
+      string,
+      ((this: Record<string, unknown>) => void) | undefined
+    >;
+    const childInstance = { is: "components/badge/index" };
+    childMethods.onLoad?.call(childInstance);
+    childMethods.onShow?.call(childInstance);
+    childMethods.onReady?.call(childInstance);
+    childMethods.onHide?.call(childInstance);
+    childMethods.onUnload?.call(childInstance);
+    expect(miniapp.getContext().route).toBe("pages/detail/index");
+
+    // 3) Unload the real Component() page
+    pageMethods.onUnload?.call(pageInstance);
+    await miniapp.flush();
+
+    const events = h.reports.flatMap(
+      (report) => report.events as Array<Record<string, unknown>>,
+    );
+    expect(
+      events.filter((e) => e.name === "page_view").map((e) => e.route),
+    ).toEqual(["pages/detail/index"]);
+    expect(
+      events.filter((e) => e.name === "screen_render").map((e) => e.route),
+    ).toEqual(["pages/detail/index"]);
+    expect(
+      events.filter((e) => e.name === "page_end").map((e) => e.route),
+    ).toEqual(["pages/detail/index"]);
+
+    await miniapp.destroy();
+    client = undefined;
+    expect(h.globals.Component).toBe(originalComponent);
+  });
+
+  it("records COMPONENT_HOOK_READONLY without throwing when globals.Component is frozen", async () => {
+    const h = harness();
+    const frozenGlobals: Record<string, unknown> = {
+      App: h.globals.App,
+      Page: h.globals.Page,
+    };
+    Object.defineProperty(frozenGlobals, "Component", {
+      value: () => undefined,
+      writable: false,
+      configurable: false,
+    });
+    const miniapp = createTraceraWeChatMiniApp({
+      wx: h.api,
+      globals: frozenGlobals as typeof h.globals,
+      serverUrl: "https://collector.test/api",
+      accessKey: "public-key",
+    });
+    client = miniapp;
+    expect(
+      miniapp
+        .getDiagnostics()
+        .entries.some((entry) => entry.code === "COMPONENT_HOOK_READONLY"),
+    ).toBe(true);
   });
 });

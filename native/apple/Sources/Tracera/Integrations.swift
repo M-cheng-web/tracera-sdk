@@ -2,6 +2,9 @@
 import CTraceraCrash
 #endif
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 #if canImport(FoundationNetworking)
 #if SWIFT_PACKAGE
 import CTraceraCrash
@@ -15,6 +18,42 @@ import UIKit
 import Network
 #endif
 
+enum TraceraProcessStart {
+    static let maxTrustworthyColdStartMs: Int64 = 60_000
+
+    static func processStartTimeMs() -> Int64? {
+        #if canImport(Darwin)
+        var info = kinfo_proc()
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        var size = MemoryLayout<kinfo_proc>.stride
+        let status = sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0)
+        guard status == 0 else { return nil }
+        let start = info.kp_proc.p_starttime
+        guard start.tv_sec > 0 else { return nil }
+        return Int64(start.tv_sec) * 1_000 + Int64(start.tv_usec) / 1_000
+        #else
+        return nil
+        #endif
+    }
+
+    static func isPrewarmed(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment["ActivePrewarm"] == "1"
+    }
+
+    /// Computes cold-start duration from process creation time while filtering
+    /// iOS prewarmed processes (`ActivePrewarm=1`) and background-spawned launches (> 60s).
+    static func coldStartDurationMs(
+        nowMs: Int64 = TraceraClock.now,
+        processStartMs: Int64? = processStartTimeMs(),
+        isPrewarmed: Bool = isPrewarmed()
+    ) -> Int64? {
+        guard !isPrewarmed, let processStartMs else { return nil }
+        let duration = nowMs - processStartMs
+        guard duration >= 1, duration <= maxTrustworthyColdStartMs else { return nil }
+        return duration
+    }
+}
+
 enum TraceraLifecycleIntegration {
     static func start(client: TraceraClient) -> (() -> Void)? {
         #if canImport(UIKit)
@@ -26,15 +65,24 @@ enum TraceraLifecycleIntegration {
             stateLock.withLock { warmStartedAt = TraceraClock.now }
         }
         let foreground = center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            let warmDuration: Int64? = stateLock.withLock {
+            let startPerformance: (kind: String, durationMs: Int64)? = stateLock.withLock {
                 defer {
                     hasActivated = true
                     warmStartedAt = nil
                 }
-                guard hasActivated, let startedAt = warmStartedAt else { return nil }
-                return max(0, TraceraClock.now - startedAt)
+                if !hasActivated {
+                    if let coldDuration = TraceraProcessStart.coldStartDurationMs() {
+                        return ("cold", coldDuration)
+                    }
+                    return nil
+                }
+                guard let startedAt = warmStartedAt else { return nil }
+                let warmDuration = TraceraClock.now - startedAt
+                return warmDuration > 0 ? ("warm", warmDuration) : nil
             }
-            if let warmDuration { _ = client.appStartPerformance(kind: "warm", durationMs: warmDuration) }
+            if let startPerformance {
+                _ = client.appStartPerformance(kind: startPerformance.kind, durationMs: startPerformance.durationMs)
+            }
             _ = client.appForeground()
         }
         let background = center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
@@ -259,48 +307,149 @@ public final class TraceraHangMonitor: @unchecked Sendable {
 public final class TraceraURLSession: @unchecked Sendable {
     private let client: TraceraClient
     private let session: URLSession
+    private let ownsSession: Bool
 
     public init(client: TraceraClient, configuration: URLSessionConfiguration = .default) {
         self.client = client
         session = URLSession(configuration: configuration)
+        ownsSession = true
+    }
+
+    /// Wraps an existing host `URLSession` (for example `URLSession.shared` or a custom
+    /// pinned/pooled session) without taking ownership of its lifecycle.
+    public init(client: TraceraClient, session: URLSession) {
+        self.client = client
+        self.session = session
+        ownsSession = false
     }
 
     public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        let span = request.url.flatMap { client.beginHTTPRequest(url: $0, method: request.httpMethod ?? "GET") }
+        let span = beginSpan(for: request)
         do {
             let (data, response) = try await session.data(for: request)
-            if let span {
-                let http = response as? HTTPURLResponse
-                let correlationRequestId = http?.value(forHTTPHeaderField: "x-request-id") ?? request.value(forHTTPHeaderField: "x-request-id")
-                let correlationTraceparent = http?.value(forHTTPHeaderField: "traceparent") ?? http?.value(forHTTPHeaderField: "traceresponse") ?? request.value(forHTTPHeaderField: "traceparent")
-                _ = client.finishHTTPRequest(
-                    span,
-                    status: http?.statusCode,
-                    responseSize: data.count,
-                    responseRequestId: correlationRequestId,
-                    responseTraceparent: correlationTraceparent
-                )
-            }
+            finishSpan(span, request: request, response: response, responseSize: data.count)
             return (data, response)
         } catch {
-            if let span {
-                let state: String
-                if let urlError = error as? URLError, urlError.code == .timedOut { state = "timeout" }
-                else if let urlError = error as? URLError, urlError.code == .cancelled { state = "aborted" }
-                else { state = "network_error" }
-                _ = client.finishHTTPRequest(
-                    span,
-                    status: nil,
-                    transportState: state,
-                    responseRequestId: request.value(forHTTPHeaderField: "x-request-id"),
-                    responseTraceparent: request.value(forHTTPHeaderField: "traceparent")
-                )
-            }
+            failSpan(span, request: request, error: error)
             throw error
         }
     }
 
-    public func invalidateAndCancel() { session.invalidateAndCancel() }
+    #if !canImport(FoundationNetworking)
+    public func data(
+        for request: URLRequest,
+        delegate: (any URLSessionTaskDelegate)?
+    ) async throws -> (Data, URLResponse) {
+        let span = beginSpan(for: request)
+        do {
+            let (data, response) = try await session.data(for: request, delegate: delegate)
+            finishSpan(span, request: request, response: response, responseSize: data.count)
+            return (data, response)
+        } catch {
+            failSpan(span, request: request, error: error)
+            throw error
+        }
+    }
+
+    public func upload(
+        for request: URLRequest,
+        from bodyData: Data,
+        delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        let span = beginSpan(for: request)
+        do {
+            let (data, response) = try await session.upload(for: request, from: bodyData, delegate: delegate)
+            finishSpan(span, request: request, response: response, responseSize: data.count)
+            return (data, response)
+        } catch {
+            failSpan(span, request: request, error: error)
+            throw error
+        }
+    }
+
+    public func upload(
+        for request: URLRequest,
+        fromFile fileURL: URL,
+        delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        let span = beginSpan(for: request)
+        do {
+            let (data, response) = try await session.upload(for: request, fromFile: fileURL, delegate: delegate)
+            finishSpan(span, request: request, response: response, responseSize: data.count)
+            return (data, response)
+        } catch {
+            failSpan(span, request: request, error: error)
+            throw error
+        }
+    }
+
+    /// Streams response bytes (e.g. SSE / chunked AI responses) without buffering or mutating the stream.
+    /// Records the HTTP fact once response headers arrive (status, TTFB duration, and correlation headers).
+    public func bytes(
+        for request: URLRequest,
+        delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        let span = beginSpan(for: request)
+        do {
+            let (bytes, response) = try await session.bytes(for: request, delegate: delegate)
+            let expectedLength = response.expectedContentLength
+            let responseSize: Int? = expectedLength >= 0 && expectedLength <= Int64(Int.max)
+                ? Int(expectedLength)
+                : nil
+            finishSpan(span, request: request, response: response, responseSize: responseSize)
+            return (bytes, response)
+        } catch {
+            failSpan(span, request: request, error: error)
+            throw error
+        }
+    }
+    #endif
+
+    /// Invalidates the underlying `URLSession` only when this wrapper created it.
+    /// Host-provided sessions passed to `init(client:session:)` remain owned by the caller.
+    public func invalidateAndCancel() {
+        if ownsSession {
+            session.invalidateAndCancel()
+        }
+    }
+
+    private func beginSpan(for request: URLRequest) -> TraceraNetworkSpan? {
+        request.url.flatMap { client.beginHTTPRequest(url: $0, method: request.httpMethod ?? "GET") }
+    }
+
+    private func finishSpan(
+        _ span: TraceraNetworkSpan?,
+        request: URLRequest,
+        response: URLResponse,
+        responseSize: Int?
+    ) {
+        guard let span else { return }
+        let http = response as? HTTPURLResponse
+        let correlationRequestId = http?.value(forHTTPHeaderField: "x-request-id") ?? request.value(forHTTPHeaderField: "x-request-id")
+        let correlationTraceparent = http?.value(forHTTPHeaderField: "traceparent") ?? http?.value(forHTTPHeaderField: "traceresponse") ?? request.value(forHTTPHeaderField: "traceparent")
+        _ = client.finishHTTPRequest(
+            span,
+            status: http?.statusCode,
+            responseSize: responseSize,
+            responseRequestId: correlationRequestId,
+            responseTraceparent: correlationTraceparent
+        )
+    }
+
+    private func failSpan(_ span: TraceraNetworkSpan?, request: URLRequest, error: Error) {
+        guard let span else { return }
+        let state: String
+        if let urlError = error as? URLError, urlError.code == .timedOut { state = "timeout" }
+        else if let urlError = error as? URLError, urlError.code == .cancelled { state = "aborted" }
+        else { state = "network_error" }
+        _ = client.finishHTTPRequest(
+            span,
+            status: nil,
+            transportState: state,
+            responseRequestId: request.value(forHTTPHeaderField: "x-request-id"),
+            responseTraceparent: request.value(forHTTPHeaderField: "traceparent")
+        )
+    }
 }
 
 private extension NSLock {

@@ -350,17 +350,16 @@ function installTicketBoundary(
   control: Extract<PageSpyControlV2, { ticket: string }>,
 ): TicketBoundary {
   const NativeWebSocket = window.WebSocket;
+  const originalDescriptor = Object.getOwnPropertyDescriptor(
+    window,
+    "WebSocket",
+  );
+  let underlyingWebSocket = NativeWebSocket;
   let used = false;
+  let restored = false;
+  let usingAccessor = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const expected = new URL(control.roomJoinUrl);
-  const restore = () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (window.WebSocket === ManagedWebSocket)
-      window.WebSocket = NativeWebSocket;
-  };
   const ManagedWebSocket = function (
     this: WebSocket,
     input: string | URL,
@@ -396,13 +395,64 @@ function installTicketBoundary(
       restore();
       return socket;
     }
+    const TargetWebSocket = underlyingWebSocket;
     return protocols === undefined
-      ? new NativeWebSocket(input)
-      : new NativeWebSocket(input, protocols);
+      ? new TargetWebSocket(input)
+      : new TargetWebSocket(input, protocols);
   } as unknown as typeof WebSocket;
   ManagedWebSocket.prototype = NativeWebSocket.prototype;
   Object.setPrototypeOf(ManagedWebSocket, NativeWebSocket);
-  window.WebSocket = ManagedWebSocket;
+
+  const getWebSocket = () => ManagedWebSocket;
+  const setWebSocket = (next: typeof WebSocket) => {
+    if (next && next !== ManagedWebSocket) {
+      underlyingWebSocket = next;
+    }
+  };
+
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (usingAccessor) {
+      const current = Object.getOwnPropertyDescriptor(window, "WebSocket");
+      if (current?.get === getWebSocket) {
+        Object.defineProperty(window, "WebSocket", {
+          value: underlyingWebSocket,
+          writable: true,
+          configurable: true,
+          enumerable: originalDescriptor?.enumerable ?? false,
+        });
+      }
+    } else if (window.WebSocket === ManagedWebSocket) {
+      window.WebSocket = underlyingWebSocket;
+    }
+  };
+
+  // Upstream `@huolala-tech/page-spy-browser` runs `WebSocketPlugin.onInit()` inside
+  // `new PageSpy(...)`, which reassigns `window.WebSocket = class extends OriginWebSocket`
+  // BEFORE `socketStore.init(roomUrl)` opens the room socket. Using an accessor during
+  // the brief handoff window preserves `WebSocketPlugin` for host app traffic while
+  // ensuring the single room join still strips `secret` and attaches the ticket protocol.
+  if (originalDescriptor?.configurable !== false) {
+    try {
+      Object.defineProperty(window, "WebSocket", {
+        get: getWebSocket,
+        set: setWebSocket,
+        configurable: true,
+        enumerable: originalDescriptor?.enumerable ?? false,
+      });
+      usingAccessor = true;
+    } catch {
+      window.WebSocket = ManagedWebSocket;
+    }
+  } else {
+    window.WebSocket = ManagedWebSocket;
+  }
+
   const remainingTicketMs = Date.parse(control.ticketExpiresAt) - Date.now();
   const handoffTimeoutMs = Number.isFinite(remainingTicketMs)
     ? Math.max(5_000, Math.min(15_000, remainingTicketMs))

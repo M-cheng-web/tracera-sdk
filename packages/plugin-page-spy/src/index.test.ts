@@ -5,6 +5,9 @@ import type { PluginContext } from "@tracera/browser/plugin";
 import type { JsonObject, PageSpyControlV2 } from "@tracera/protocol";
 
 const constructors = vi.hoisted(() => vi.fn());
+const mockHooks = vi.hoisted(() => ({
+  beforeRoomSocket: null as (() => void) | null,
+}));
 
 vi.mock("@huolala-tech/page-spy-browser", () => ({
   default: class MockPageSpy {
@@ -17,6 +20,7 @@ vi.mock("@huolala-tech/page-spy-browser", () => ({
 
     constructor(options: unknown) {
       constructors(options);
+      mockHooks.beforeRoomSocket?.();
       const socketUrl = new URL("wss://tracera.test/base/api/pagespy/api/v1/ws/room/join");
       socketUrl.searchParams.set("address", "room-1");
       socketUrl.searchParams.set("name", "Support");
@@ -428,6 +432,35 @@ describe("PageSpy plugin", () => {
       cleanup?.();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("preserves WebSocket ticket handoff even when upstream WebSocketPlugin reassigns window.WebSocket during PageSpy init", async () => {
+    class UpstreamWebSocketProxy extends MockWebSocket {}
+    mockHooks.beforeRoomSocket = () => {
+      window.WebSocket = UpstreamWebSocketProxy as unknown as typeof WebSocket;
+    };
+    try {
+      const current = harness();
+      const cleanup = pageSpyPlugin().setup(current.context);
+      current.control(summary);
+      document
+        .querySelector<HTMLButtonElement>("[data-tracera-pagespy]")
+        ?.click();
+      document
+        .querySelector<HTMLButtonElement>('button[data-action="approve"]')
+        ?.click();
+      await vi.waitFor(() => expect(constructors).toHaveBeenCalledTimes(1));
+      expect(MockWebSocket.calls).toHaveLength(1);
+      expect(MockWebSocket.calls[0]).toEqual({
+        url: "wss://tracera.test/base/api/pagespy/api/v1/ws/room/join?address=room-1&name=Support",
+        protocols: ["tracera.pagespy.v1", "tracera.pagespy.ticket.ticket-1"],
+      });
+      // After handoff, window.WebSocket restores to the upstream plugin proxy as a normal writable property.
+      expect(window.WebSocket).toBe(UpstreamWebSocketProxy);
+      cleanup?.();
+    } finally {
+      mockHooks.beforeRoomSocket = null;
     }
   });
 });

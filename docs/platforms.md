@@ -27,13 +27,13 @@
 
 ## 小程序与小游戏
 
-`@tracera/wechat-miniapp` 与 `@tracera/uniapp` 在真实宿主 `App`、`Page` 和请求函数上安装“先比较再恢复”的 Wrapper，并对所有可选宿主 API（如 `wx.getNetworkType`、`wx.onNetworkStatusChange`、`wx.getPerformance`、`wx.offShow` 等）执行安全存在性检测与降级，缺失 API 绝不抛错。
+`@tracera/wechat-miniapp` 与 `@tracera/uniapp` 在真实宿主 `App`、`Page`、`Component` 和请求函数上安装“先比较再恢复”的 Wrapper，并对所有可选宿主 API（如 `wx.getNetworkType`、`wx.onNetworkStatusChange`、`wx.getPerformance`、`wx.offShow` 等）执行安全存在性检测与降级，缺失 API 绝不抛错。微信小程序中以 `Component(...)` 构造的页面会通过运行时 `this.route` 自动采集 `page_view` / `screen_render` / `page_end`，普通 UI 子组件不会触发页面事件。
 
 - **零 Promise 破坏**：包装 `wx.request` / `uni.request` 时，若业务调用方未传入 `success`/`fail` 回调，SDK 绝不注入回调函数（避免破坏微信/UniApp 原生 Promise 返回语义），而是忠实包装返回的 Promise 或 `[err, res]` 元组，同时保留 `.abort()` 等 RequestTask 行为。
 - **只读/冻结 `wx.request` / `uni.request` 兜底与 `wrapRequest`**：若宿主环境将 `wx.request` 或 `uni.request` 设为只读或不可配置（`Object.defineProperty` / 赋值失败），SDK 会把请求采集状态标记为 `readonly_host` 并输出 `READONLY_HOST` 诊断，不会抛出异常；此时业务代码可直接调用 `client.wrapRequest(wx.request)`（或顶层导出 `wrapRequest(client, requestFn)`）显式封装自有 HTTP 客户端。SDK 自身上报始终保留未包装的原始请求函数引用。
 - **微信小游戏**：使用 `createTraceraWeChatMiniGame`，通过 `wx.onError` 采集 `error/javascript`（附带 `bundlePath`/`debugId`/`frames`）并通过 `wx.onMemoryWarning` 采集内存告警（`error/handled`，`severity: "warning"`）。小游戏没有 `Page`，绝不会伪造 View。
 
-原生微信小程序 `Page.onReady` 是唯一自动首屏渲染里程碑，并产生 `performance:screen_render`；缺少它时，对应事实也缺失。UniApp 宿主可以通过 `reportAppStartPerformance` 与 `reportPageRender` 传入客观启动或渲染时长。SDK 绝不估算缺失计时。
+原生微信小程序 `Page.onReady`（以及 `Component` 页面 `methods.onReady`）是唯一自动首屏渲染里程碑，并产生 `performance:screen_render`；缺少它时，对应事实也缺失。UniApp 宿主可以通过 `reportAppStartPerformance` 与 `reportPageRender` 传入客观启动或渲染时长。SDK 绝不估算缺失计时。
 
 UniApp 应用只使用 `@tracera/uniapp`，包括编译为 H5（`runtimePlatform: "web"`, `framework: "uniapp"`）、微信小程序或原生 App Shell 时。它把实际目标写入 `runtimePlatform`，并将 `framework: "uniapp"` 保持为独立维度，同时准确识别 H5 移动浏览器环境并正确拼接相对请求 URL。
 
@@ -41,6 +41,6 @@ UniApp 应用只使用 `@tracera/uniapp`，包括编译为 H5（`runtimePlatform
 
 Apple 与 Android 每个进程各有一个持久 Outbox。Android 非主进程使用独立子目录，崩溃记录与现场文件互不覆盖。`optOut()` 会删除本机全部未上报数据，详见 [原生可靠性](native.md#隐私退出)。Event ID 与采集时 Client、Session、User、View 及技术 Build Identity 会跨重试保留。HTTP 成功响应不等于接收成功：只有匹配的四态 V2 `deliveryReceipt` 才移除已处理的 ID。
 
-两个原生运行时都会观察当前网络 Transport，但不读取永久设备标识，并将结果保存在采集时上下文。Android Activity Screen 是默认 owner。Fragment 应用可以安装 `TraceraFragmentIntegration`，Compose Destination 可以调用 `TraceraComposeScreen`；这些应用需要关闭 `enableActivityScreenIntegration`，确保一次 Screen 跳转仍只有一个 owner。
+两个原生运行时都会观察当前网络 Transport，但不读取永久设备标识，并将结果保存在采集时上下文。iOS 生命周期集成在首次激活时基于进程启动时间自动采集冷启动耗时（自动过滤 iOS `ActivePrewarm=1` 预热与超 60 秒后台启动），并在后续前后台切换采集热启动耗时；SwiftUI 应用可直接使用 `.traceraScreen("Route", name: "页面名")` 修饰符（兼容重叠转场与 Session 轮换），网络层可通过 `TraceraURLSession(client:session:)` 复用宿主已有 `URLSession` 并覆盖 `data`、`upload` 与流式 `bytes`（SSE）。Android Activity Screen 是默认 owner。Fragment 应用可以安装 `TraceraFragmentIntegration`，Compose Destination 可以调用 `TraceraComposeScreen`；这些应用需要关闭 `enableActivityScreenIntegration`，确保一次 Screen 跳转仍只有一个 owner。
 
 Electron Main Process 监控不是独立应用 SDK。Renderer 遥测使用 `@tracera/browser`；需要机器健康信息时使用 `tracera-agent`。

@@ -171,4 +171,10 @@ PageSpy 与录屏通过动态 `import()` 加载。普通业务项目只有执行
 pnpm test:examples
 ```
 
-该命令先统一检查所有示例的 TypeScript 契约，再逐个构建每个独立示例，防止某个页面只在开发模式下偶然可用。
+该命令先统一检查所有示例的 TypeScript 契约，再逐个构建每个独立示例，防止某个页面只在开发模式下偶然可用。其中 `examples/wechat-miniapp` 是干净无样式的微信小程序标准 API 覆盖模板，包含 `Page()` 首页与 `Component()` 构造页面（`pages/detail/index`）。
+
+在 macOS + Xcode 环境下，还可以单独运行可选的 iOS Simulator 验证（覆盖真实 `#if canImport(UIKit)` 与 `#if canImport(SwiftUI)` 分支；设置 `TRACERA_LIVE_SERVER_URL` 与 `TRACERA_LIVE_ACCESS_KEY` 时可同步向本地 Tracera 发起真实 V2 持久上报）：
+
+```bash
+pnpm apple:sim:test
+```

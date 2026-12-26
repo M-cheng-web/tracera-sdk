@@ -68,6 +68,10 @@ export function installMiniAppIntegrations(
     typeof input.globals.App === "function" ? input.globals.App : undefined;
   const originalPage =
     typeof input.globals.Page === "function" ? input.globals.Page : undefined;
+  const originalComponent =
+    typeof input.globals.Component === "function"
+      ? input.globals.Component
+      : undefined;
   const originalRequest = input.api.request;
   const cleanups: Array<() => void> = [];
   const loadedRoutes = new WeakMap<object, string>();
@@ -106,59 +110,131 @@ export function installMiniAppIntegrations(
         input.client.recordDiagnostic("APP_HOOK_READONLY");
       }
     }
-    if ((input.integrations?.pages ?? true) && originalPage) {
-      const patchedPage = (definition: Record<string, unknown>) => {
-        const readRoute = (host: unknown): string => {
-          const raw =
-            host && typeof host === "object" && "route" in host
-              ? String((host as { route?: unknown }).route ?? "")
-              : String(definition.route ?? "");
-          return stripControlChars(raw).trim();
-        };
-        let wrapped = wrapLifecycle(definition, "onLoad", (host) => {
-          const route = readRoute(host);
-          if (route && host && typeof host === "object") {
-            loadedRoutes.set(host, route);
-            pageStartedAt.set(host, now());
-          }
-        });
-        wrapped = wrapLifecycle(wrapped, "onShow", (host) => {
-          const route =
-            host && typeof host === "object"
-              ? (loadedRoutes.get(host) ?? readRoute(host))
-              : readRoute(host);
-          if (route) input.client.pageShow(route, now());
-        });
-        wrapped = wrapLifecycle(wrapped, "onReady", (host) => {
-          if (!host || typeof host !== "object") return;
-          const route = loadedRoutes.get(host);
-          const startedAt = pageStartedAt.get(host);
-          if (route && startedAt !== undefined) {
-            input.client.pageRender(
-              route,
-              Math.max(0, now() - startedAt),
-              now(),
-            );
-            pageStartedAt.delete(host);
-          }
-        });
-        wrapped = wrapLifecycle(wrapped, "onHide", () => {
-          input.client.pageHide("pagehide", now());
-        });
-        wrapped = wrapLifecycle(wrapped, "onUnload", (host) => {
-          input.client.pageHide("navigation", now());
-          if (host && typeof host === "object") {
-            loadedRoutes.delete(host);
-            pageStartedAt.delete(host);
-          }
-        });
-        return originalPage.call(input.globals, wrapped);
+    if (input.integrations?.pages ?? true) {
+      const readInstanceRoute = (host: unknown): string => {
+        const raw =
+          host &&
+          typeof host === "object" &&
+          typeof (host as { route?: unknown }).route === "string"
+            ? (host as { route: string }).route
+            : "";
+        return stripControlChars(raw).trim();
       };
-      const patched = tryPatchHostMethod(input.globals, "Page", patchedPage);
-      if (patched.ok) {
-        cleanups.push(patched.restore);
-      } else {
-        input.client.recordDiagnostic("PAGE_HOOK_READONLY");
+      if (originalPage) {
+        const patchedPage = (definition: Record<string, unknown>) => {
+          const readRoute = (host: unknown): string => {
+            const fromHost = readInstanceRoute(host);
+            if (fromHost) return fromHost;
+            const raw =
+              typeof definition.route === "string" ? definition.route : "";
+            return stripControlChars(raw).trim();
+          };
+          let wrapped = wrapLifecycle(definition, "onLoad", (host) => {
+            const route = readRoute(host);
+            if (route && host && typeof host === "object") {
+              loadedRoutes.set(host, route);
+              pageStartedAt.set(host, now());
+            }
+          });
+          wrapped = wrapLifecycle(wrapped, "onShow", (host) => {
+            const route =
+              host && typeof host === "object"
+                ? (loadedRoutes.get(host) ?? readRoute(host))
+                : readRoute(host);
+            if (route) input.client.pageShow(route, now());
+          });
+          wrapped = wrapLifecycle(wrapped, "onReady", (host) => {
+            if (!host || typeof host !== "object") return;
+            const route = loadedRoutes.get(host);
+            const startedAt = pageStartedAt.get(host);
+            if (route && startedAt !== undefined) {
+              input.client.pageRender(
+                route,
+                Math.max(0, now() - startedAt),
+                now(),
+              );
+              pageStartedAt.delete(host);
+            }
+          });
+          wrapped = wrapLifecycle(wrapped, "onHide", () => {
+            input.client.pageHide("pagehide", now());
+          });
+          wrapped = wrapLifecycle(wrapped, "onUnload", (host) => {
+            input.client.pageHide("navigation", now());
+            if (host && typeof host === "object") {
+              loadedRoutes.delete(host);
+              pageStartedAt.delete(host);
+            }
+          });
+          return originalPage.call(input.globals, wrapped);
+        };
+        const patched = tryPatchHostMethod(input.globals, "Page", patchedPage);
+        if (patched.ok) {
+          cleanups.push(patched.restore);
+        } else {
+          input.client.recordDiagnostic("PAGE_HOOK_READONLY");
+        }
+      }
+      if (originalComponent) {
+        const patchedComponent = (definition: Record<string, unknown>) => {
+          const base: Record<string, unknown> = {};
+          for (const key in definition) base[key] = definition[key];
+          const rawMethods =
+            definition.methods && typeof definition.methods === "object"
+              ? (definition.methods as Record<string, unknown>)
+              : {};
+          let wrappedMethods = wrapLifecycle(rawMethods, "onLoad", (host) => {
+            const route = readInstanceRoute(host);
+            if (route && host && typeof host === "object") {
+              loadedRoutes.set(host, route);
+              pageStartedAt.set(host, now());
+            }
+          });
+          wrappedMethods = wrapLifecycle(wrappedMethods, "onShow", (host) => {
+            if (!host || typeof host !== "object") return;
+            const route = loadedRoutes.get(host) ?? readInstanceRoute(host);
+            if (route) input.client.pageShow(route, now());
+          });
+          wrappedMethods = wrapLifecycle(wrappedMethods, "onReady", (host) => {
+            if (!host || typeof host !== "object") return;
+            const route = loadedRoutes.get(host);
+            const startedAt = pageStartedAt.get(host);
+            if (route && startedAt !== undefined) {
+              input.client.pageRender(
+                route,
+                Math.max(0, now() - startedAt),
+                now(),
+              );
+              pageStartedAt.delete(host);
+            }
+          });
+          wrappedMethods = wrapLifecycle(wrappedMethods, "onHide", (host) => {
+            if (!host || typeof host !== "object") return;
+            if (loadedRoutes.has(host) || readInstanceRoute(host).length > 0) {
+              input.client.pageHide("pagehide", now());
+            }
+          });
+          wrappedMethods = wrapLifecycle(wrappedMethods, "onUnload", (host) => {
+            if (!host || typeof host !== "object") return;
+            if (loadedRoutes.has(host) || readInstanceRoute(host).length > 0) {
+              input.client.pageHide("navigation", now());
+              loadedRoutes.delete(host);
+              pageStartedAt.delete(host);
+            }
+          });
+          base.methods = wrappedMethods;
+          return originalComponent.call(input.globals, base);
+        };
+        const patched = tryPatchHostMethod(
+          input.globals,
+          "Component",
+          patchedComponent,
+        );
+        if (patched.ok) {
+          cleanups.push(patched.restore);
+        } else {
+          input.client.recordDiagnostic("COMPONENT_HOOK_READONLY");
+        }
       }
     }
     const errorListener = (error: unknown) => {

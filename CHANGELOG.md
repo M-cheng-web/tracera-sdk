@@ -34,17 +34,17 @@
 ### 官方浏览器插件（`@tracera/plugin-page-spy` / `@tracera/plugin-record-screen`）
 
 - 保持基于 Plugin API v1 的显式延迟加载（仅在 `client.use()` 后按需动态导入）；Core 零上游依赖。
-- `@tracera/plugin-page-spy`：内置开箱即用敏感字段脱敏 `dataProcessor`、一次性 Ticket 边界防竞态，以及 `403` / `SUSPENDED` 立即停服清理。
+- `@tracera/plugin-page-spy`：内置开箱即用敏感字段脱敏 `dataProcessor`、一次性 Ticket 边界防竞态（修复上游 `WebSocketPlugin.onInit()` 覆写 `window.WebSocket` 导致房间建连丢失 `tracera.pagespy.ticket.*` 协议头的问题），以及 `403` / `SUSPENDED` 立即停服清理。
 - `@tracera/plugin-record-screen`：默认关闭 Canvas 劫持、默认 1.5 MiB 内存缓冲与 512 KiB 压缩后上传上限、按 `sessionId` 确定性采样与切换即清缓冲重拍基线，并在非 HTTPS 内网环境下内置纯 JS SHA-256 兜底。
 
 ### UniApp 与微信小程序 / 小游戏（`@tracera/uniapp` / `@tracera/wechat-miniapp`）
 
 - 复用私有 `miniapp-core`，提供统一 options 风格公开门面（`createTraceraUniApp`、`createTraceraWeChatMiniApp`、`createTraceraWeChatMiniGame`）与零 Promise 破坏请求观测；兼容只读/冻结 `wx.request` / `uni.request`（输出 `READONLY_HOST` 诊断并提供 `wrapRequest` 显式封装）。
-- 补齐微信小程序 `wx.getNetworkType` 网络类型采集与小游戏 `wx.onError` / `wx.onMemoryWarning` 监听（绝不为小游戏伪造 View）；当前处于源码级预览与目标构建验证阶段。
+- 补齐微信小程序 `wx.getNetworkType` 网络类型采集、`Component()` 构造页面自动采集（基于运行时 `this.route` 识别，不误报普通 UI 子组件）与小游戏 `wx.onError` / `wx.onMemoryWarning` 监听（绝不为小游戏伪造 View）；同步将 `examples/wechat-miniapp` 升级为涵盖 `Page()` 与 `Component()` 页面的标准 API 覆盖模板；当前仍处于源码级预览与目标构建验证阶段。
 
 ### 原生应用（`native/apple` / `native/android`）
 
-- `native/apple`（Swift Package / CocoaPods `Tracera`）：内置精简 MIT `KSCrash`（含 `PrivacyInfo.xcprivacy`、`NOTICE` 与 `LICENSE-APSL-2.0`）、纯 C 栈上静态缓冲 Hang 采栈、SQLite WAL 持久 Outbox（严格四态 `deliveryReceipt` 驱动、Gzip 压缩与 `429 Retry-After` 退避）。
+- `native/apple`（Swift Package / CocoaPods `Tracera`）：内置精简 MIT `KSCrash`（含 `PrivacyInfo.xcprivacy`、`NOTICE` 与 `LICENSE-APSL-2.0`）、纯 C 栈上静态缓冲 Hang 采栈、SQLite WAL 持久 Outbox（严格四态 `deliveryReceipt` 驱动、Gzip 压缩与 `429 Retry-After` 退避）；新增自动冷启动耗时采集（基于进程启动时间并过滤 `ActivePrewarm=1` 预热与超 60 秒后台启动）、SwiftUI `.traceraScreen(_:name:client:)` 屏幕修饰符（防重叠转场误关闭并兼容 Session 轮换）、`TraceraURLSession(client:session:)` 宿主会话复用及 `upload` / 流式 `bytes`（SSE）支持，并新增可选 `pnpm apple:sim:test` iOS Simulator 验证入口。
 - `native/android`（Maven `io.tracera:tracera-android`）：内置精简 MIT `xCrash`（Docker NDK r28 实编 4 ABI 16KB 页对齐 AAR，移除非信号安全 `dl_iterate_phdr()`）、Java/ANR 栈帧规范化、独立面包屑存储与 SQLite WAL 持久 Outbox。
 - 原生双端当前已完成源码、符合性测试、候选制品与脱仓消费者编译，模拟器/物理真机验收留待后续里程碑。
 

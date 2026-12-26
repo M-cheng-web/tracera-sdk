@@ -180,6 +180,7 @@ public struct TraceraDiagnostic: Sendable, Equatable {
 
 private struct TraceraViewState {
     let id: String
+    let screenId: String
     let name: String
     let pageIdentity: TraceraPageIdentity?
     var visibleStartedAt: Int64?
@@ -245,6 +246,10 @@ public final class TraceraClient: @unchecked Sendable {
     private static var initializationInProgress = false
     private static let sessionAbsoluteTimeoutMs: Int64 = 12 * 60 * 60_000
     private static let sessionPersistThrottleMs: Int64 = 1_000
+
+    static var currentActiveClient: TraceraClient? {
+        activeLock.withLock { activeClient }
+    }
 
     private let lock = NSLock()
     private let storageQueue = DispatchQueue(label: "io.tracera.storage", qos: .utility)
@@ -774,6 +779,27 @@ public final class TraceraClient: @unchecked Sendable {
 
     @discardableResult
     public func screenView(_ route: String, name: String? = nil, at: Int64 = TraceraClock.now) -> String? {
+        openScreen(route, name: name, at: at, screenId: nil)
+    }
+
+    /// Opens a screen and returns a stable screen token that `exitScreen(_:reason:at:)`
+    /// can later close safely, even across animated transitions or session rotations.
+    @discardableResult
+    internal func enterScreen(_ route: String, name: String? = nil, at: Int64 = TraceraClock.now) -> String? {
+        guard openScreen(route, name: name, at: at, screenId: nil) != nil || lock.withLock({ view?.name == route }) else {
+            return nil
+        }
+        return lock.withLock { view?.name == route ? view?.screenId : nil }
+    }
+
+    @discardableResult
+    internal func exitScreen(_ screenId: String, reason: String = "navigation", at: Int64 = TraceraClock.now) -> String? {
+        guard lock.withLock({ view?.screenId == screenId }) else { return nil }
+        return screenEnd(reason: reason, at: at)
+    }
+
+    @discardableResult
+    private func openScreen(_ route: String, name: String?, at: Int64, screenId: String?) -> String? {
         guard lock.withLock({ !closed }) else { return nil }
         ensureSession()
         _ = screenEnd(reason: "navigation", at: at)
@@ -782,7 +808,16 @@ public final class TraceraClient: @unchecked Sendable {
         let pageIdentity: TraceraPageIdentity? = (normalizedName?.isEmpty == false)
             ? TraceraPageIdentity(key: route, name: normalizedName)
             : nil
-        lock.withLock { view = TraceraViewState(id: identifier, name: route, pageIdentity: pageIdentity, visibleStartedAt: at, visibleDurationMs: 0) }
+        lock.withLock {
+            view = TraceraViewState(
+                id: identifier,
+                screenId: screenId ?? identifier,
+                name: route,
+                pageIdentity: pageIdentity,
+                visibleStartedAt: at,
+                visibleDurationMs: 0
+            )
+        }
         addBreadcrumb(category: "navigation", message: route, level: "info")
         return capture(type: "view", name: "screen_view", data: ["screenName": .string(route)], at: at)
     }
@@ -1993,7 +2028,7 @@ public final class TraceraClient: @unchecked Sendable {
     }
 
     private func rotateSession(at: Int64, switchingTo user: (id: String?, name: String?)? = nil) {
-        let rotation = lock.withLock { () -> (String?, String?, Int64)? in
+        let rotation = lock.withLock { () -> (String?, String?, String?, Int64)? in
             guard !closed else { return nil }
             if rotatingSession {
                 if let user { pendingUser = user }
@@ -2003,6 +2038,7 @@ public final class TraceraClient: @unchecked Sendable {
             return (
                 view?.name,
                 view?.pageIdentity?.name,
+                view?.screenId,
                 min(at, min(lastActivityAt + options.sessionIdleTimeoutMs, sessionStartedAt + Self.sessionAbsoluteTimeoutMs))
             )
         }
@@ -2016,7 +2052,7 @@ public final class TraceraClient: @unchecked Sendable {
             }
             if let pending { setUser(id: pending.id, name: pending.name) }
         }
-        if rotation.0 != nil { _ = screenEnd(reason: "session_reset", at: rotation.2) }
+        if rotation.0 != nil { _ = screenEnd(reason: "session_reset", at: rotation.3) }
         let nextRate = effectiveCollection(at: at).nextDetailSessionSampleRate
         let nextCrashReportId = lock.withLock { () -> String in
             if let user {
@@ -2039,7 +2075,7 @@ public final class TraceraClient: @unchecked Sendable {
         if !lock.withLock({ optedOut }) {
             schedulePersistCrashSidecar()
         }
-        if let screen = rotation.0 { _ = screenView(screen, name: rotation.1, at: at) }
+        if let screen = rotation.0 { _ = openScreen(screen, name: rotation.1, at: at, screenId: rotation.2) }
     }
 
     private static func validIdentityText(_ value: String, maximum: Int) -> Bool {

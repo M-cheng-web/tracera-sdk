@@ -1,0 +1,3 @@
+<view class="page">
+  <button bindtap="goBack">Back</button>
+</view>

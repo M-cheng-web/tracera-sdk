@@ -1,1 +1,11 @@
-<view class="page"><button bindtap="captureExample">Capture event</button></view>
+<view class="page">
+  <button bindtap="signIn">Set user</button>
+  <button bindtap="signOut">Clear user</button>
+  <button bindtap="captureEvent">Track event</button>
+  <button bindtap="captureHandledError">Report error</button>
+  <button bindtap="sendRequest">HTTP request</button>
+  <button bindtap="openComponentPage">Open Component() page</button>
+  <button bindtap="resetSession">Reset session</button>
+  <button bindtap="toggleOptOut">Toggle opt-out</button>
+  <button bindtap="flushQueue">Flush</button>
+</view>

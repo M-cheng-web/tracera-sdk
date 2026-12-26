@@ -19,9 +19,11 @@ if (!definition) {
 const workspace = resolve(import.meta.dirname, "..");
 const source = resolve(workspace, "examples", definition.directory);
 const output = resolve(source, "dist");
-const pageOutput = resolve(output, "pages", "index");
+const pages = ["index", "detail"];
 rmSync(output, { recursive: true, force: true });
-mkdirSync(pageOutput, { recursive: true });
+for (const page of pages) {
+  mkdirSync(resolve(output, "pages", page), { recursive: true });
+}
 
 const esbuild = (...arguments_) =>
   execFileSync(...pnpm("exec", "esbuild", ...arguments_), {
@@ -39,18 +41,25 @@ esbuild(
   "--sourcemap",
   `--outfile=${resolve(output, "app.js")}`,
 );
-esbuild(
-  resolve(source, "pages", "index", "index.ts"),
-  "--bundle",
-  "--external:../../app",
-  "--platform=browser",
-  "--format=cjs",
-  "--target=es2018",
-  "--sourcemap",
-  `--outfile=${resolve(pageOutput, "index.js")}`,
-);
+for (const page of pages) {
+  esbuild(
+    resolve(source, "pages", page, "index.ts"),
+    "--bundle",
+    "--external:../../app",
+    "--platform=browser",
+    "--format=cjs",
+    "--target=es2018",
+    "--sourcemap",
+    `--outfile=${resolve(output, "pages", page, "index.js")}`,
+  );
+}
 
 copyFileSync(resolve(source, "app.json"), resolve(output, "app.json"));
-for (const asset of definition.pageAssets) {
-  copyFileSync(resolve(source, "pages", "index", asset), resolve(pageOutput, asset));
+for (const page of pages) {
+  for (const asset of definition.pageAssets) {
+    copyFileSync(
+      resolve(source, "pages", page, asset),
+      resolve(output, "pages", page, asset),
+    );
+  }
 }

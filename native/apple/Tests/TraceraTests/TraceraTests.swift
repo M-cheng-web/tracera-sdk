@@ -3,6 +3,12 @@ import XCTest
 #if SWIFT_PACKAGE
 import CTraceraCrash
 #endif
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
+#if canImport(UIKit)
+import UIKit
+#endif
 @testable import Tracera
 
 private final class ReceiptTransport: TraceraTransport, @unchecked Sendable {
@@ -1164,5 +1170,258 @@ final class TraceraTests: XCTestCase {
         let crumbsData = try Data(contentsOf: dir.appendingPathComponent("breadcrumbs.json"))
         let decodedCrumbs = try JSONDecoder().decode([TraceraBreadcrumb].self, from: crumbsData)
         XCTAssertTrue(decodedCrumbs.isEmpty)
+    }
+
+    func testProcessStartColdStartFilteringAndComputation() {
+        #if canImport(Darwin)
+        let startMs = TraceraProcessStart.processStartTimeMs()
+        XCTAssertNotNil(startMs)
+        if let startMs {
+            XCTAssertGreaterThan(startMs, 1_577_836_800_000) // after 2020-01-01
+            XCTAssertLessThanOrEqual(startMs, TraceraClock.now + 1_000)
+        }
+        #endif
+        XCTAssertEqual(
+            TraceraProcessStart.coldStartDurationMs(nowMs: 10_500, processStartMs: 10_000, isPrewarmed: false),
+            500
+        )
+        XCTAssertNil(
+            TraceraProcessStart.coldStartDurationMs(nowMs: 10_500, processStartMs: 10_000, isPrewarmed: true)
+        )
+        XCTAssertNil(
+            TraceraProcessStart.coldStartDurationMs(nowMs: 75_000, processStartMs: 10_000, isPrewarmed: false)
+        )
+        XCTAssertNil(
+            TraceraProcessStart.coldStartDurationMs(nowMs: 10_000, processStartMs: 10_000, isPrewarmed: false)
+        )
+        XCTAssertNil(
+            TraceraProcessStart.coldStartDurationMs(nowMs: 9_500, processStartMs: 10_000, isPrewarmed: false)
+        )
+        XCTAssertTrue(TraceraProcessStart.isPrewarmed(environment: ["ActivePrewarm": "1"]))
+        XCTAssertFalse(TraceraProcessStart.isPrewarmed(environment: [:]))
+    }
+
+    func testEnterAndExitScreenPreventsOverlappingClobberAndSurvivesSessionRotation() async throws {
+        let transport = ReceiptTransport()
+        let client = try TraceraClient(
+            options: TraceraOptions(
+                serverURL: URL(string: "https://collector.test/api")!,
+                authentication: .tracera(accessKey: "public-key"),
+                outboxDirectory: try temporaryDirectory(),
+                enableLifecycleIntegration: false,
+                enableNetworkStatusIntegration: false,
+                enableCrashIntegration: false,
+                enableHangIntegration: false
+            ),
+            transport: transport
+        )
+        // Enter A -> Enter B (overlapping animated transition) -> late Exit A must NOT close B
+        let screenA = try XCTUnwrap(client.enterScreen("Home", name: "首页"))
+        let screenB = try XCTUnwrap(client.enterScreen("PetDetail", name: "宠物详情"))
+        XCTAssertNil(client.exitScreen(screenA, reason: "navigation"))
+
+        // Rotate session while on B -> screenId must survive so Exit B still closes B
+        client.resetSession()
+        XCTAssertNotNil(client.exitScreen(screenB, reason: "navigation"))
+
+        await client.flush()
+        let events = transport.envelopes.flatMap(\.events)
+        let screenEnds = events.filter { $0.type == "view" && $0.name == "screen_end" }
+        XCTAssertEqual(screenEnds.filter { $0.route == "Home" }.count, 1)
+        XCTAssertEqual(screenEnds.filter { $0.route == "PetDetail" }.count, 2) // 1 session_reset + 1 navigation
+        XCTAssertEqual(
+            events.first(where: { $0.type == "view" && $0.name == "screen_view" && $0.route == "PetDetail" })?.pageIdentity,
+            TraceraPageIdentity(key: "PetDetail", name: "宠物详情")
+        )
+        await client.close()
+    }
+
+    func testURLSessionReusesHostSessionAndSupportsUploadAndStreamingBytes() async throws {
+        let transport = ReceiptTransport()
+        let client = try TraceraClient(
+            options: TraceraOptions(
+                serverURL: URL(string: "https://collector.test/api")!,
+                authentication: .tracera(accessKey: "public-key"),
+                outboxDirectory: try temporaryDirectory(),
+                enableLifecycleIntegration: false,
+                enableNetworkStatusIntegration: false,
+                enableCrashIntegration: false,
+                enableHangIntegration: false
+            ),
+            transport: transport
+        )
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        let hostSession = URLSession(configuration: configuration)
+        let wrapper = TraceraURLSession(client: client, session: hostSession)
+
+        // 1) upload(for:from:)
+        StubURLProtocol.configure(
+            status: 201,
+            headers: [
+                "x-request-id": "upload-req-1",
+                "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            ],
+            body: Data("{\"ok\":true}".utf8)
+        )
+        var uploadReq = URLRequest(url: URL(string: "https://business.test/api/media?secret=1")!)
+        uploadReq.httpMethod = "POST"
+        let (uploadBody, uploadResponse) = try await wrapper.upload(for: uploadReq, from: Data("img-bytes".utf8))
+        XCTAssertEqual(String(decoding: uploadBody, as: UTF8.self), "{\"ok\":true}")
+        XCTAssertEqual((uploadResponse as? HTTPURLResponse)?.statusCode, 201)
+
+        // 2) upload(for:fromFile:)
+        let tempFile = try temporaryDirectory().appendingPathComponent("payload.bin")
+        try Data("file-payload".utf8).write(to: tempFile)
+        let (_, fileUploadResponse) = try await wrapper.upload(for: uploadReq, fromFile: tempFile)
+        XCTAssertEqual((fileUploadResponse as? HTTPURLResponse)?.statusCode, 201)
+
+        // 3) bytes(for:) SSE streaming
+        let ssePayload = "event: delta\ndata: hello\n\nevent: done\ndata: ok\n\n"
+        StubURLProtocol.configure(
+            status: 200,
+            headers: [
+                "content-type": "text/event-stream",
+                "x-request-id": "sse-req-1",
+            ],
+            body: Data(ssePayload.utf8)
+        )
+        var sseReq = URLRequest(url: URL(string: "https://business.test/api/ai/stream")!)
+        sseReq.httpMethod = "POST"
+        let (stream, sseResponse) = try await wrapper.bytes(for: sseReq)
+        XCTAssertEqual((sseResponse as? HTTPURLResponse)?.statusCode, 200)
+        var collectedBytes: [UInt8] = []
+        for try await byte in stream {
+            collectedBytes.append(byte)
+        }
+        XCTAssertEqual(String(decoding: collectedBytes, as: UTF8.self), ssePayload)
+
+        // 4) invalidateAndCancel must NOT invalidate caller-owned hostSession
+        wrapper.invalidateAndCancel()
+        let (_, afterInvalidate) = try await hostSession.data(for: URLRequest(url: URL(string: "https://business.test/ping")!))
+        XCTAssertEqual((afterInvalidate as? HTTPURLResponse)?.statusCode, 200)
+        hostSession.invalidateAndCancel()
+
+        await client.flush()
+        let httpEvents = transport.envelopes.flatMap(\.events).filter { $0.type == "network" && $0.name == "http" }
+        XCTAssertEqual(httpEvents.count, 3)
+        let uploadEvent = try XCTUnwrap(httpEvents.first(where: { $0.data["requestId"] == .string("upload-req-1") }))
+        XCTAssertEqual(uploadEvent.data["url"], .string("https://business.test/api/media"))
+        XCTAssertEqual(uploadEvent.data["status"], .number(201))
+        XCTAssertEqual(uploadEvent.data["traceId"], .string("4bf92f3577b34da6a3ce929d0e0e4736"))
+        let sseEvent = try XCTUnwrap(httpEvents.first(where: { $0.data["requestId"] == .string("sse-req-1") }))
+        XCTAssertEqual(sseEvent.data["url"], .string("https://business.test/api/ai/stream"))
+        XCTAssertEqual(sseEvent.data["status"], .number(200))
+        XCTAssertEqual(sseEvent.data["outcome"], .string("success"))
+
+        await client.close()
+    }
+
+    #if canImport(SwiftUI)
+    @MainActor
+    func testSwiftUITraceraScreenModifierCompilesWithExplicitAndImplicitClient() async throws {
+        let transport = ReceiptTransport()
+        let client = try TraceraClient(
+            options: TraceraOptions(
+                serverURL: URL(string: "https://collector.test/api")!,
+                authentication: .tracera(accessKey: "public-key"),
+                outboxDirectory: try temporaryDirectory(),
+                enableLifecycleIntegration: false,
+                enableNetworkStatusIntegration: false,
+                enableCrashIntegration: false,
+                enableHangIntegration: false
+            ),
+            transport: transport
+        )
+        XCTAssertTrue(TraceraClient.currentActiveClient === client)
+        let explicitView = Text("Explicit").traceraScreen("BantaHome", name: "首页", client: client)
+        let implicitView = Text("Implicit").traceraScreen("BantaProfile", name: "我的")
+        _ = (explicitView, implicitView)
+        await client.close()
+        XCTAssertNil(TraceraClient.currentActiveClient)
+    }
+    #endif
+
+    #if canImport(UIKit)
+    @MainActor
+    func testUIKitLifecycleIntegrationCapturesColdAndWarmStartPerformance() async throws {
+        let transport = ReceiptTransport()
+        let client = try TraceraClient(
+            options: TraceraOptions(
+                serverURL: URL(string: "https://collector.test/api")!,
+                authentication: .tracera(accessKey: "public-key"),
+                outboxDirectory: try temporaryDirectory(),
+                enableLifecycleIntegration: true,
+                enableNetworkStatusIntegration: false,
+                enableCrashIntegration: false,
+                enableHangIntegration: false
+            ),
+            transport: transport
+        )
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        try await Task.sleep(nanoseconds: 25_000_000)
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+
+        await client.flush()
+        let events = transport.envelopes.flatMap(\.events)
+        let appStartPerf = events.filter { $0.type == "performance" && $0.name == "app_start" }
+        // Warm start is guaranteed on the second activation; cold start is captured when process age <= 60s.
+        XCTAssertTrue(
+            appStartPerf.contains(where: { $0.data["startKind"] == .string("warm") }),
+            "expected warm app_start performance event, got: \(appStartPerf)"
+        )
+        if TraceraProcessStart.coldStartDurationMs() != nil {
+            XCTAssertTrue(
+                appStartPerf.contains(where: { $0.data["startKind"] == .string("cold") }),
+                "expected cold app_start performance event when process started within 60s"
+            )
+        }
+        XCTAssertTrue(events.contains(where: { $0.type == "lifecycle" && $0.name == "app_foreground" }))
+        XCTAssertTrue(events.contains(where: { $0.type == "lifecycle" && $0.name == "app_background" }))
+        await client.close()
+    }
+    #endif
+
+    func testLiveCollectorEndToEndWhenConfigured() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let serverRaw = env["TRACERA_LIVE_SERVER_URL"],
+              !serverRaw.isEmpty,
+              let serverURL = URL(string: serverRaw),
+              let accessKey = env["TRACERA_LIVE_ACCESS_KEY"],
+              !accessKey.isEmpty else {
+            throw XCTSkip("Set TRACERA_LIVE_SERVER_URL and TRACERA_LIVE_ACCESS_KEY to run live collector verification")
+        }
+        let client = try TraceraClient(
+            options: TraceraOptions(
+                serverURL: serverURL,
+                authentication: .tracera(accessKey: accessKey),
+                environment: "development",
+                appVersion: "1.0.0-sim",
+                outboxDirectory: try temporaryDirectory(),
+                enableLifecycleIntegration: false,
+                enableNetworkStatusIntegration: false,
+                enableCrashIntegration: false,
+                enableHangIntegration: false
+            )
+        )
+        let marker = env["TRACERA_LIVE_MARKER"] ?? "ios-sim-\(UUID().uuidString.prefix(8))"
+        _ = client.appStartPerformance(kind: "cold", durationMs: 420)
+        let screen = client.enterScreen("SimulatorHome", name: "模拟器首页")
+        client.setUser(id: "sim-user-\(marker)")
+        client.addBreadcrumb(category: "custom", message: "simulator_live_probe")
+        _ = client.captureEvent(name: "simulator_live_probe", data: ["marker": .string(marker)])
+        _ = client.capture(error: NSError(domain: "io.tracera.sim", code: 5001, userInfo: [NSLocalizedDescriptionKey: "TRACERA_IOS_SIM_ERROR_\(marker)"]))
+        if let screen {
+            _ = client.exitScreen(screen, reason: "navigation")
+        }
+        await client.flush()
+        let diagnostics = client.diagnosticSnapshot()
+        XCTAssertFalse(
+            diagnostics.contains(where: { $0.code == "DELIVERY_FAILED" || $0.code == "DELIVERY_BATCH_REJECTED" }),
+            "Unexpected live delivery diagnostics: \(diagnostics)"
+        )
+        await client.close()
     }
 }

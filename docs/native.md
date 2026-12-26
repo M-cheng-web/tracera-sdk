@@ -110,3 +110,25 @@ node tools/tracera-cli.mjs mcp init \
 CLI `--server-url` 与 SDK 使用同一个应用 API Root，兼容填写基础站点地址（如 `https://tracera.example.com`）或显式 `/api` 后缀（如 `https://tracera.example.com/api`），工具与 SDK 均会自动归一化；CLI 绝不记录 `TRACERA_SYMBOL_KEY`、Ticket Token、完整 Header 或敏感绝对构建路径。
 
 Raw Address、Symbolicating、Missing Artifact、Identity Mismatch 与 Symbolization Failure 是不同状态。兼容服务端在 Application/Build/Debug Artifact Identity 不匹配时必须按失败关闭，绝不能从其他 Build 猜测可读 Stack。
+
+## iOS 生命周期、SwiftUI 与 `TraceraURLSession` 接入参考
+
+- **自动冷/热启动耗时**：开启默认 `enableLifecycleIntegration: true` 后，首次进入 `UIApplication.didBecomeActiveNotification` 会基于 Darwin `kinfo_proc.p_starttime` 自动上报 `performance/app_start`（`startKind: "cold"`），并自动过滤 iOS 预热启动（`ActivePrewarm=1`）与超过 60 秒的后台拉起；后续前后台切换自动上报 `startKind: "warm"`。
+- **SwiftUI 屏幕采集**：在视图上挂载 `.traceraScreen("Home", name: "首页")`（默认解析进程内活动 `TraceraClient`，也可显式传入 `client:`），内部通过令牌匹配防重叠转场误关闭，并兼容 Session 轮换。
+- **`TraceraURLSession` 网络封装**：支持 `TraceraURLSession(client:session:)` 复用宿主已有 `URLSession`（如 `URLSession.shared` 或自定义连接池，`invalidateAndCancel()` 绝不销毁调用方持有的会话），并提供 `data(for:)`、`upload(for:from:)`、`upload(for:fromFile:)` 与流式 `bytes(for:)`（SSE，收到响应头即上报 HTTP 事实而不缓冲或篡改字节流）。
+
+```swift
+import SwiftUI
+import Tracera
+
+// 复用宿主 URLSession，覆盖普通请求、文件上传与 SSE 流式响应
+let http = TraceraURLSession(client: client, session: .shared)
+let (bytes, response) = try await http.bytes(for: sseRequest)
+
+// SwiftUI 屏幕追踪
+struct HomeView: View {
+    var body: some View {
+        Text("Home").traceraScreen("Home", name: "首页")
+    }
+}
+```

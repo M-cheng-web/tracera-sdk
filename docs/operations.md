@@ -14,7 +14,7 @@
    - 切勿在用户同意《隐私政策》之前调用 `createTracera(...)`、Android `TraceraClient.start(context, options)`、Swift `TraceraClient(options:)` 或 Objective-C `[TRCTracera startWithServerURL:accessKey:error:]`。
    - 推荐将初始化封装在统一的隐私授权回调中，在用户点击“同意”或本地已持久化有效同意标记后再创建客户端实例；未同意期间 SDK 不应注册任何全局监听或发起网络请求。
    - 如需在应用启动时预建实例并等待用户授权，可传入 `optOut: true`（静默不写任何本地存储、不发请求），待用户点击“同意”后再调用 `client.optIn()`；用户撤回同意时可随时调用 `client.optOut()` 立即停止采集并清空内存队列，或调用 `client.destroy()` 彻底释放资源。原生端的 `optOut()` 还会删除本机全部未上报数据（含崩溃记录），见[隐私退出](./native.md#隐私退出)。
-   - 微信小程序须在调用 `App(...)` 与 `Page(...)` 之前创建实例，否则页面与生命周期不会被自动采集；需要等待用户同意时，先以 `optOut: true` 创建，同意后调用 `optIn()`。以 `Component(...)` 定义的页面不会自动采集，请在页面显示时调用 `reportPageView({ route })`。
+   - 微信小程序须在调用 `App(...)`、`Page(...)` 与 `Component(...)` 之前创建实例，否则页面与生命周期不会被自动采集；需要等待用户同意时，先以 `optOut: true` 创建，同意后调用 `optIn()`。以 `Component(...)` 构造的页面会自动识别运行时 `this.route` 并采集 PV 与首屏渲染（不含 `this.route` 的普通子组件不会被误报）；若宿主 `Component` 钩子只读，可在页面显示时显式调用 `reportPageView({ route })`。
    - 用户登出业务账号时应调用 `client.clearUser()`（Browser 同步广播同源标签页强制轮转 `sessionId` 并清空面包屑），避免跨账号串号或录屏残留。
 2. **第三方 SDK 与数据驻留清单披露**：
    - Tracera 采用**客户自有服务器自部署**架构，SDK 采集的遥测数据仅发送至客户自行配置的 `serverUrl`（客户自有域名与服务器），不会向 Tracera 官方服务器回传任何终端用户业务数据。
