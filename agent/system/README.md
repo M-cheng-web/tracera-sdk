@@ -69,6 +69,10 @@ sudo ./uninstall.sh --purge  # 删除本地配置与 fingerprint
 
 systemd 用户默认没有 Docker socket、物理磁盘或 GPU 的额外权限。容器、SMART、systemd 和 GPU 能力需要客户按操作系统规范授权。
 
+> **⚠️ 安全警示（Linux 容器监控两档权限边界）**：
+> - **档位 A（推荐默认 · 最小只读权限）**：保持 `tracera-agent` 系统用户不加入 `docker` 组。Agent 仅采集宿主机 CPU、内存、磁盘、网络与系统指标，不具备容器操作或宿主机提权面。
+> - **档位 B（开启容器指标、实时日志与 OOM 遗言 · 高权限确认）**：若需启用 Docker 容器监控与崩前日志采集，将 `tracera-agent` 加入 `docker` 组（赋予 `/var/run/docker.sock` 访问权）。请注意：**在 Linux 上访问 Docker Daemon Socket 实质等效于宿主机 `root` 权限**（尽管 `tracera-agent` 源码公开且只执行只读容器查询与日志读取）。生产高安全主机如需最小权限隔离，请先在客户侧前置只读 Docker Socket Proxy（如 `tecnativa/docker-socket-proxy`，仅开放 `CONTAINERS=1`、`EVENTS=1`、`INFO=1`、`PING=1` 并禁写接口）再通过 `DOCKER_HOST` 指向该代理，切勿在未评估权限边界前直接对核心跳板机/数据库宿主机开放 `docker` 组。
+
 ## macOS Apple Silicon
 
 以当前登录用户解压交付 ZIP 与 `.tar.gz` 后运行（不使用 sudo，密钥经 `--access-key-stdin` 或 `0600` `--access-key-file` 传入）：
