@@ -463,4 +463,42 @@ describe("PageSpy plugin", () => {
       mockHooks.beforeRoomSocket = null;
     }
   });
+
+  it("supports relative WebSocket URLs and host subclasses of window.WebSocket during ticket handoff without infinite recursion", async () => {
+    const subclassConstructed: string[] = [];
+    mockHooks.beforeRoomSocket = () => {
+      class SubclassedWebSocket extends window.WebSocket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols);
+          subclassConstructed.push(String(url));
+        }
+      }
+      window.WebSocket = SubclassedWebSocket as unknown as typeof WebSocket;
+      // Trigger a host WebSocket with a relative URL BEFORE the room socket opens
+      new window.WebSocket("/ws/host-chat");
+    };
+    try {
+      const current = harness();
+      const cleanup = pageSpyPlugin().setup(current.context);
+      current.control(summary);
+      document
+        .querySelector<HTMLButtonElement>("[data-tracera-pagespy]")
+        ?.click();
+      document
+        .querySelector<HTMLButtonElement>('button[data-action="approve"]')
+        ?.click();
+      await vi.waitFor(() => expect(constructors).toHaveBeenCalledTimes(1));
+      expect(subclassConstructed).toEqual(["/ws/host-chat"]);
+      expect(MockWebSocket.calls).toEqual([
+        { url: "/ws/host-chat", protocols: undefined },
+        {
+          url: "wss://tracera.test/base/api/pagespy/api/v1/ws/room/join?address=room-1&name=Support",
+          protocols: ["tracera.pagespy.v1", "tracera.pagespy.ticket.ticket-1"],
+        },
+      ]);
+      cleanup?.();
+    } finally {
+      mockHooks.beforeRoomSocket = null;
+    }
+  });
 });

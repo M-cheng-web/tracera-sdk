@@ -1424,4 +1424,34 @@ final class TraceraTests: XCTestCase {
         )
         await client.close()
     }
+
+    func testExitScreenIgnoresStaleScreenIdAfterNewScreenOpens() async throws {
+        let transport = ReceiptTransport()
+        let client = try TraceraClient(
+            options: TraceraOptions(
+                serverURL: URL(string: "https://collector.test/api")!,
+                authentication: .tracera(accessKey: "public-key"),
+                outboxDirectory: try temporaryDirectory(),
+                enableLifecycleIntegration: false,
+                enableNetworkStatusIntegration: false,
+                enableCrashIntegration: false,
+                enableHangIntegration: false
+            ),
+            transport: transport
+        )
+        let baseAt = TraceraClock.now - 1_000
+        let first = try XCTUnwrap(client.enterScreen("ScreenA", name: "页面 A", at: baseAt))
+        let second = try XCTUnwrap(client.enterScreen("ScreenB", name: "页面 B", at: baseAt + 100))
+        XCTAssertNotEqual(first, second)
+        // Late disappear of ScreenA must not close ScreenB
+        XCTAssertNil(client.exitScreen(first, reason: "navigation", at: baseAt + 200))
+        // Closing ScreenB with its own token succeeds
+        XCTAssertNotNil(client.exitScreen(second, reason: "navigation", at: baseAt + 500))
+        await client.flush()
+        let allEvents = transport.envelopes.flatMap(\.events)
+        let screenEnds = allEvents.filter { $0.type == "view" && $0.name == "screen_end" }
+        XCTAssertEqual(screenEnds.count, 2)
+        XCTAssertEqual(screenEnds.last?.route, "ScreenB")
+        await client.close()
+    }
 }

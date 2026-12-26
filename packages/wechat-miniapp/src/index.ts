@@ -316,6 +316,7 @@ export function createTraceraWeChatMiniApp(
     App?: MiniAppGlobalHooks["App"];
     Page?: MiniAppGlobalHooks["Page"];
     Component?: MiniAppGlobalHooks["Component"];
+    Behavior?: MiniAppGlobalHooks["Behavior"];
   };
   const api = options.wx ?? host.wx;
   if (!api || typeof api.request !== "function") {

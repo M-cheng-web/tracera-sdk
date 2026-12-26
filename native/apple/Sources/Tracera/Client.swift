@@ -779,55 +779,64 @@ public final class TraceraClient: @unchecked Sendable {
 
     @discardableResult
     public func screenView(_ route: String, name: String? = nil, at: Int64 = TraceraClock.now) -> String? {
-        openScreen(route, name: name, at: at, screenId: nil)
+        openScreen(route, name: name, at: at, screenId: nil).eventId
     }
 
     /// Opens a screen and returns a stable screen token that `exitScreen(_:reason:at:)`
     /// can later close safely, even across animated transitions or session rotations.
     @discardableResult
     internal func enterScreen(_ route: String, name: String? = nil, at: Int64 = TraceraClock.now) -> String? {
-        guard openScreen(route, name: name, at: at, screenId: nil) != nil || lock.withLock({ view?.name == route }) else {
-            return nil
-        }
-        return lock.withLock { view?.name == route ? view?.screenId : nil }
+        openScreen(route, name: name, at: at, screenId: nil).screenId
     }
 
     @discardableResult
     internal func exitScreen(_ screenId: String, reason: String = "navigation", at: Int64 = TraceraClock.now) -> String? {
-        guard lock.withLock({ view?.screenId == screenId }) else { return nil }
-        return screenEnd(reason: reason, at: at)
+        screenEndInternal(reason: reason, at: at, expectedScreenId: screenId)
     }
 
     @discardableResult
-    private func openScreen(_ route: String, name: String?, at: Int64, screenId: String?) -> String? {
-        guard lock.withLock({ !closed }) else { return nil }
+    private func openScreen(_ route: String, name: String?, at: Int64, screenId: String?) -> (eventId: String?, screenId: String?) {
+        guard lock.withLock({ !closed }) else { return (nil, nil) }
         ensureSession()
-        _ = screenEnd(reason: "navigation", at: at)
+        _ = screenEndInternal(reason: "navigation", at: at, expectedScreenId: nil)
         let identifier = "view-\(UUID().uuidString.lowercased())"
+        let resolvedScreenId = screenId ?? identifier
         let normalizedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         let pageIdentity: TraceraPageIdentity? = (normalizedName?.isEmpty == false)
             ? TraceraPageIdentity(key: route, name: normalizedName)
             : nil
-        lock.withLock {
+        let didOpen = lock.withLock { () -> Bool in
+            guard !closed else { return false }
             view = TraceraViewState(
                 id: identifier,
-                screenId: screenId ?? identifier,
+                screenId: resolvedScreenId,
                 name: route,
                 pageIdentity: pageIdentity,
                 visibleStartedAt: at,
                 visibleDurationMs: 0
             )
+            return true
         }
+        guard didOpen else { return (nil, nil) }
         addBreadcrumb(category: "navigation", message: route, level: "info")
-        return capture(type: "view", name: "screen_view", data: ["screenName": .string(route)], at: at)
+        let eventId = capture(type: "view", name: "screen_view", data: ["screenName": .string(route)], at: at)
+        return (eventId, resolvedScreenId)
     }
 
     @discardableResult
     public func screenEnd(reason: String = "navigation", at: Int64 = TraceraClock.now) -> String? {
+        screenEndInternal(reason: reason, at: at, expectedScreenId: nil)
+    }
+
+    @discardableResult
+    private func screenEndInternal(reason: String, at: Int64, expectedScreenId: String?) -> String? {
         if !lock.withLock({ rotatingSession }) { ensureSession() }
         let current: TraceraViewState? = lock.withLock {
             guard !closed else { return nil }
             guard var current = view else { return nil }
+            if let expectedScreenId, current.screenId != expectedScreenId {
+                return nil
+            }
             if let startedAt = current.visibleStartedAt { current.visibleDurationMs += max(0, at - startedAt) }
             view = nil
             return current

@@ -27,7 +27,7 @@
 
 ## 小程序与小游戏
 
-`@tracera/wechat-miniapp` 与 `@tracera/uniapp` 在真实宿主 `App`、`Page`、`Component` 和请求函数上安装“先比较再恢复”的 Wrapper，并对所有可选宿主 API（如 `wx.getNetworkType`、`wx.onNetworkStatusChange`、`wx.getPerformance`、`wx.offShow` 等）执行安全存在性检测与降级，缺失 API 绝不抛错。微信小程序中以 `Component(...)` 构造的页面会通过运行时 `this.route` 自动采集 `page_view` / `screen_render` / `page_end`，普通 UI 子组件不会触发页面事件。
+`@tracera/wechat-miniapp` 在真实宿主 `App`、`Page`、`Component`、`Behavior` 和 `wx.request` 上安装“先比较再恢复”的 Wrapper，`@tracera/uniapp` 在真实宿主 `App`、`Page` 和 `uni.request` 上安装同类 Wrapper，并对所有可选宿主 API（如 `wx.getNetworkType`、`wx.onNetworkStatusChange`、`wx.getPerformance`、`wx.offShow` 等）执行安全存在性检测与降级，缺失 API 绝不抛错。微信小程序中以 `Component(...)` 构造的页面会通过运行时 `this.route` 自动采集 `page_view` / `screen_render` / `page_end`，普通 UI 子组件不会触发页面事件，且会完整保留 `behaviors` 中的方法链（遇到初始化前注册的不透明外部 `behavior` 时绝不覆写未声明方法）。
 
 - **零 Promise 破坏**：包装 `wx.request` / `uni.request` 时，若业务调用方未传入 `success`/`fail` 回调，SDK 绝不注入回调函数（避免破坏微信/UniApp 原生 Promise 返回语义），而是忠实包装返回的 Promise 或 `[err, res]` 元组，同时保留 `.abort()` 等 RequestTask 行为。
 - **只读/冻结 `wx.request` / `uni.request` 兜底与 `wrapRequest`**：若宿主环境将 `wx.request` 或 `uni.request` 设为只读或不可配置（`Object.defineProperty` / 赋值失败），SDK 会把请求采集状态标记为 `readonly_host` 并输出 `READONLY_HOST` 诊断，不会抛出异常；此时业务代码可直接调用 `client.wrapRequest(wx.request)`（或顶层导出 `wrapRequest(client, requestFn)`）显式封装自有 HTTP 客户端。SDK 自身上报始终保留未包装的原始请求函数引用。

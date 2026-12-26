@@ -1131,4 +1131,97 @@ describe("WeChat host boundaries", () => {
         .entries.some((entry) => entry.code === "COMPONENT_HOOK_READONLY"),
     ).toBe(true);
   });
+
+  it("preserves WeChat Component behavior methods (chains tracked Behavior and never shadows opaque pre-registered behavior)", async () => {
+    const h = harness();
+    const registeredComponents: Array<Record<string, unknown>> = [];
+    let behaviorSeq = 0;
+    const rawBehavior = (def: Record<string, unknown>) => {
+      behaviorSeq += 1;
+      return `behavior_${behaviorSeq}_${String(def.tag ?? "")}`;
+    };
+    const globals: Record<string, unknown> = {
+      App: h.globals.App,
+      Page: h.globals.Page,
+      Behavior: rawBehavior,
+      Component: (def: Record<string, unknown>) => {
+        registeredComponents.push(def);
+        return def;
+      },
+    };
+    // Register an opaque behavior BEFORE Tracera init
+    const opaqueBehavior = rawBehavior({ tag: "preexisting" });
+
+    const miniapp = createTraceraWeChatMiniApp({
+      wx: h.api,
+      globals: globals as typeof h.globals,
+      serverUrl: "https://collector.test/api",
+      accessKey: "public-key",
+    });
+    client = miniapp;
+
+    // 1. Tracked Behavior registered AFTER init: behavior.methods.onLoad must still run AND telemetry is captured
+    const called: string[] = [];
+    const trackedBehavior = (globals.Behavior as (d: Record<string, unknown>) => unknown)({
+      tag: "tracked",
+      methods: {
+        onLoad() {
+          called.push("behavior:onLoad");
+        },
+        onShow() {
+          called.push("behavior:onShow");
+        },
+      },
+    });
+    (globals.Component as (d: Record<string, unknown>) => unknown)({
+      behaviors: [trackedBehavior, "wx://form-field"],
+      methods: {},
+    });
+    const compWithTracked = registeredComponents[0];
+    const trackedMethods = compWithTracked?.methods as Record<
+      string,
+      (...args: unknown[]) => unknown
+    >;
+    const pageHost = { route: "pages/behavior-page/index" };
+    trackedMethods.onLoad?.call(pageHost);
+    trackedMethods.onShow?.call(pageHost);
+    expect(called).toEqual(["behavior:onLoad", "behavior:onShow"]);
+
+    // 2. Opaque behavior registered BEFORE init: undeclared methods must NOT be shadowed on base.methods
+    (globals.Component as (d: Record<string, unknown>) => unknown)({
+      behaviors: [opaqueBehavior],
+      methods: {
+        onShow() {
+          called.push("own:onShow");
+        },
+      },
+    });
+    const compWithOpaque = registeredComponents[1];
+    const opaqueMethods = compWithOpaque?.methods as Record<string, unknown>;
+    expect(opaqueMethods.onLoad).toBeUndefined();
+    expect(typeof opaqueMethods.onShow).toBe("function");
+    expect(
+      miniapp
+        .getDiagnostics()
+        .entries.some((entry) => entry.code === "COMPONENT_OPAQUE_BEHAVIOR_SKIPPED"),
+    ).toBe(true);
+
+    // 3. Non-object Component definition passes through untouched without throwing
+    expect(() =>
+      (globals.Component as (d: unknown) => unknown)(null),
+    ).not.toThrow();
+
+    await miniapp.flush();
+    const events = h.reports.flatMap(
+      (report) => report.events as Array<Record<string, unknown>>,
+    );
+    expect(
+      events.some(
+        (e) =>
+          e.type === "view" &&
+          e.name === "page_view" &&
+          e.route === "pages/behavior-page/index",
+      ),
+    ).toBe(true);
+  });
 });

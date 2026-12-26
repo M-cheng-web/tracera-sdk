@@ -358,6 +358,7 @@ function installTicketBoundary(
   let used = false;
   let restored = false;
   let usingAccessor = false;
+  let reentering = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const expected = new URL(control.roomJoinUrl);
   const ManagedWebSocket = function (
@@ -365,8 +366,20 @@ function installTicketBoundary(
     input: string | URL,
     protocols?: string | string[],
   ): WebSocket {
-    const candidate = new URL(String(input));
+    let candidate: URL | null = null;
+    try {
+      const base =
+        typeof window !== "undefined" &&
+        typeof window.location?.href === "string" &&
+        window.location.href
+          ? window.location.href
+          : undefined;
+      candidate = base ? new URL(String(input), base) : new URL(String(input));
+    } catch {
+      candidate = null;
+    }
     if (
+      candidate !== null &&
       !used &&
       protocols === undefined &&
       candidate.origin === expected.origin &&
@@ -395,10 +408,26 @@ function installTicketBoundary(
       restore();
       return socket;
     }
-    const TargetWebSocket = underlyingWebSocket;
-    return protocols === undefined
-      ? new TargetWebSocket(input)
-      : new TargetWebSocket(input, protocols);
+    const newTarget = new.target as unknown as typeof WebSocket | undefined;
+    if (newTarget && newTarget !== ManagedWebSocket) {
+      return Reflect.construct(
+        NativeWebSocket,
+        protocols === undefined ? [input] : [input, protocols],
+        newTarget,
+      ) as WebSocket;
+    }
+    const TargetWebSocket =
+      !reentering && underlyingWebSocket !== ManagedWebSocket
+        ? underlyingWebSocket
+        : NativeWebSocket;
+    reentering = true;
+    try {
+      return protocols === undefined
+        ? new TargetWebSocket(input)
+        : new TargetWebSocket(input, protocols);
+    } finally {
+      reentering = false;
+    }
   } as unknown as typeof WebSocket;
   ManagedWebSocket.prototype = NativeWebSocket.prototype;
   Object.setPrototypeOf(ManagedWebSocket, NativeWebSocket);

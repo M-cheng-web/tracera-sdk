@@ -72,10 +72,17 @@ export function installMiniAppIntegrations(
     typeof input.globals.Component === "function"
       ? input.globals.Component
       : undefined;
+  const originalBehavior =
+    typeof input.globals.Behavior === "function"
+      ? input.globals.Behavior
+      : undefined;
   const originalRequest = input.api.request;
   const cleanups: Array<() => void> = [];
   const loadedRoutes = new WeakMap<object, string>();
   const pageStartedAt = new WeakMap<object, number>();
+  const knownObjectBehaviors = new WeakMap<object, Record<string, unknown>>();
+  const knownTokenBehaviors = new Map<string, Record<string, unknown>>();
+  const MAX_TRACKED_TOKEN_BEHAVIORS = 512;
   let active = true;
   let requestInstrumentation: RequestInstrumentationState = "disabled";
 
@@ -90,6 +97,9 @@ export function installMiniAppIntegrations(
   try {
     if ((input.integrations?.lifecycle ?? true) && originalApp) {
       const patchedApp = (definition: Record<string, unknown>) => {
+        if (!definition || typeof definition !== "object") {
+          return originalApp.call(input.globals, definition);
+        }
         let wrapped = wrapLifecycle(definition, "onLaunch", () => {
           input.client.appStart("cold", now());
         });
@@ -122,6 +132,9 @@ export function installMiniAppIntegrations(
       };
       if (originalPage) {
         const patchedPage = (definition: Record<string, unknown>) => {
+          if (!definition || typeof definition !== "object") {
+            return originalPage.call(input.globals, definition);
+          }
           const readRoute = (host: unknown): string => {
             const fromHost = readInstanceRoute(host);
             if (fromHost) return fromHost;
@@ -175,27 +188,129 @@ export function installMiniAppIntegrations(
           input.client.recordDiagnostic("PAGE_HOOK_READONLY");
         }
       }
+      if (originalBehavior) {
+        const patchedBehavior = (definition: Record<string, unknown>) => {
+          const token = originalBehavior.call(input.globals, definition);
+          if (definition && typeof definition === "object") {
+            if (token && typeof token === "object") {
+              knownObjectBehaviors.set(token, definition);
+            } else if (typeof token === "string" && token.length > 0) {
+              if (
+                !knownTokenBehaviors.has(token) &&
+                knownTokenBehaviors.size >= MAX_TRACKED_TOKEN_BEHAVIORS
+              ) {
+                const oldestKey = knownTokenBehaviors.keys().next().value;
+                if (oldestKey !== undefined) {
+                  knownTokenBehaviors.delete(oldestKey);
+                }
+              }
+              knownTokenBehaviors.set(token, definition);
+            }
+          }
+          return token;
+        };
+        const patched = tryPatchHostMethod(
+          input.globals,
+          "Behavior",
+          patchedBehavior,
+        );
+        if (patched.ok) {
+          cleanups.push(patched.restore);
+        }
+      }
       if (originalComponent) {
-        const patchedComponent = (definition: Record<string, unknown>) => {
-          const base: Record<string, unknown> = {};
-          for (const key in definition) base[key] = definition[key];
-          const rawMethods =
-            definition.methods && typeof definition.methods === "object"
-              ? (definition.methods as Record<string, unknown>)
-              : {};
-          let wrappedMethods = wrapLifecycle(rawMethods, "onLoad", (host) => {
+        const COMPONENT_PAGE_HOOKS = [
+          "onLoad",
+          "onShow",
+          "onReady",
+          "onHide",
+          "onUnload",
+        ] as const;
+        type ComponentPageHook = (typeof COMPONENT_PAGE_HOOKS)[number];
+
+        const lookupBehaviorDefinition = (
+          entry: unknown,
+        ): Record<string, unknown> | undefined => {
+          if (entry && typeof entry === "object") {
+            return knownObjectBehaviors.get(entry);
+          }
+          if (typeof entry === "string") {
+            return knownTokenBehaviors.get(entry);
+          }
+          return undefined;
+        };
+
+        const inspectComponentBehaviors = (
+          behaviors: unknown,
+        ): {
+          hasOpaqueBehavior: boolean;
+          inheritedMethods: Partial<
+            Record<ComponentPageHook, (...args: unknown[]) => unknown>
+          >;
+        } => {
+          const inheritedMethods: Partial<
+            Record<ComponentPageHook, (...args: unknown[]) => unknown>
+          > = {};
+          let hasOpaqueBehavior = false;
+          if (!Array.isArray(behaviors) || behaviors.length === 0) {
+            return { hasOpaqueBehavior, inheritedMethods };
+          }
+          const visited = new Set<unknown>();
+          const walk = (list: unknown[]) => {
+            for (const entry of list) {
+              if (entry === null || entry === undefined || visited.has(entry)) {
+                continue;
+              }
+              visited.add(entry);
+              // WeChat built-in string behaviors (e.g. "wx://form-field") never define page methods.
+              if (typeof entry === "string" && entry.startsWith("wx://")) {
+                continue;
+              }
+              const def = lookupBehaviorDefinition(entry);
+              if (!def) {
+                hasOpaqueBehavior = true;
+                continue;
+              }
+              if (Array.isArray(def.behaviors)) {
+                walk(def.behaviors);
+              }
+              const methods =
+                def.methods && typeof def.methods === "object"
+                  ? (def.methods as Record<string, unknown>)
+                  : undefined;
+              if (methods) {
+                for (const hookName of COMPONENT_PAGE_HOOKS) {
+                  const candidate = methods[hookName];
+                  if (typeof candidate === "function") {
+                    inheritedMethods[hookName] = candidate as (
+                      ...args: unknown[]
+                    ) => unknown;
+                  }
+                }
+              }
+            }
+          };
+          walk(behaviors);
+          return { hasOpaqueBehavior, inheritedMethods };
+        };
+
+        const hookCallbacks: Record<
+          ComponentPageHook,
+          (host: unknown) => void
+        > = {
+          onLoad: (host) => {
             const route = readInstanceRoute(host);
             if (route && host && typeof host === "object") {
               loadedRoutes.set(host, route);
               pageStartedAt.set(host, now());
             }
-          });
-          wrappedMethods = wrapLifecycle(wrappedMethods, "onShow", (host) => {
+          },
+          onShow: (host) => {
             if (!host || typeof host !== "object") return;
             const route = loadedRoutes.get(host) ?? readInstanceRoute(host);
             if (route) input.client.pageShow(route, now());
-          });
-          wrappedMethods = wrapLifecycle(wrappedMethods, "onReady", (host) => {
+          },
+          onReady: (host) => {
             if (!host || typeof host !== "object") return;
             const route = loadedRoutes.get(host);
             const startedAt = pageStartedAt.get(host);
@@ -207,22 +322,83 @@ export function installMiniAppIntegrations(
               );
               pageStartedAt.delete(host);
             }
-          });
-          wrappedMethods = wrapLifecycle(wrappedMethods, "onHide", (host) => {
+          },
+          onHide: (host) => {
             if (!host || typeof host !== "object") return;
             if (loadedRoutes.has(host) || readInstanceRoute(host).length > 0) {
               input.client.pageHide("pagehide", now());
             }
-          });
-          wrappedMethods = wrapLifecycle(wrappedMethods, "onUnload", (host) => {
+          },
+          onUnload: (host) => {
             if (!host || typeof host !== "object") return;
             if (loadedRoutes.has(host) || readInstanceRoute(host).length > 0) {
               input.client.pageHide("navigation", now());
               loadedRoutes.delete(host);
               pageStartedAt.delete(host);
             }
-          });
-          base.methods = wrappedMethods;
+          },
+        };
+
+        const patchedComponent = (definition: Record<string, unknown>) => {
+          if (!definition || typeof definition !== "object") {
+            return originalComponent.call(input.globals, definition);
+          }
+          const base: Record<string, unknown> = {};
+          for (const key in definition) base[key] = definition[key];
+          const hasRawMethods =
+            Boolean(definition.methods) &&
+            typeof definition.methods === "object";
+          const rawMethods: Record<string, unknown> = hasRawMethods
+            ? (definition.methods as Record<string, unknown>)
+            : {};
+          const { hasOpaqueBehavior, inheritedMethods } =
+            inspectComponentBehaviors(definition.behaviors);
+
+          let wrappedMethods: Record<string, unknown> = {};
+          for (const key in rawMethods) wrappedMethods[key] = rawMethods[key];
+          let wrappedAnyMethod = false;
+          let skippedOpaqueMethod = false;
+
+          for (const hookName of COMPONENT_PAGE_HOOKS) {
+            const ownHandler = rawMethods[hookName];
+            if (typeof ownHandler === "function") {
+              wrappedMethods = wrapLifecycle(
+                wrappedMethods,
+                hookName,
+                hookCallbacks[hookName],
+              );
+              wrappedAnyMethod = true;
+            } else if (inheritedMethods[hookName]) {
+              // Preserve the resolved behavior method by chaining it inside our wrapper
+              // instead of shadowing it with a blank method on base.methods.
+              const seeded: Record<string, unknown> = {
+                ...wrappedMethods,
+                [hookName]: inheritedMethods[hookName],
+              };
+              wrappedMethods = wrapLifecycle(
+                seeded,
+                hookName,
+                hookCallbacks[hookName],
+              );
+              wrappedAnyMethod = true;
+            } else if (hasOpaqueBehavior) {
+              // Do not shadow unknown/pre-registered behavior methods (zero-intrusion guarantee).
+              skippedOpaqueMethod = true;
+            } else {
+              wrappedMethods = wrapLifecycle(
+                wrappedMethods,
+                hookName,
+                hookCallbacks[hookName],
+              );
+              wrappedAnyMethod = true;
+            }
+          }
+          if (skippedOpaqueMethod) {
+            input.client.recordDiagnostic("COMPONENT_OPAQUE_BEHAVIOR_SKIPPED");
+          }
+          if (hasRawMethods || wrappedAnyMethod) {
+            base.methods = wrappedMethods;
+          }
           return originalComponent.call(input.globals, base);
         };
         const patched = tryPatchHostMethod(

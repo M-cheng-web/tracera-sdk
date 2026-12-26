@@ -282,6 +282,7 @@ export type MiniAppGlobalHooks = {
   App?: (definition: Record<string, unknown>) => unknown;
   Page?: (definition: Record<string, unknown>) => unknown;
   Component?: (definition: Record<string, unknown>) => unknown;
+  Behavior?: (definition: Record<string, unknown>) => unknown;
 };
 
 export type MiniAppIntegrationHandle = Readonly<{

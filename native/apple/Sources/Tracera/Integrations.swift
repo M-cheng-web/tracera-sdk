@@ -439,7 +439,8 @@ public final class TraceraURLSession: @unchecked Sendable {
     private func failSpan(_ span: TraceraNetworkSpan?, request: URLRequest, error: Error) {
         guard let span else { return }
         let state: String
-        if let urlError = error as? URLError, urlError.code == .timedOut { state = "timeout" }
+        if error is CancellationError { state = "aborted" }
+        else if let urlError = error as? URLError, urlError.code == .timedOut { state = "timeout" }
         else if let urlError = error as? URLError, urlError.code == .cancelled { state = "aborted" }
         else { state = "network_error" }
         _ = client.finishHTTPRequest(

@@ -20,13 +20,19 @@ export const tracera = createTraceraWeChatMiniApp({
       return name ? { key: `/${normalized}`, name } : undefined;
     },
     checkRequest(context) {
+      const requestId = context.getResponseHeader("x-request-id");
+      const rawTraceparent = context.getResponseHeader("traceparent");
+      const traceIdMatch = rawTraceparent?.match(
+        /^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/i,
+      );
+      const traceId = traceIdMatch ? traceIdMatch[1].toLowerCase() : undefined;
       return {
         outcome:
           context.status !== null && context.status >= 200 && context.status < 400
             ? "success"
             : "failure",
-        requestId: context.getResponseHeader("x-request-id"),
-        traceId: context.getResponseHeader("traceparent"),
+        ...(requestId ? { requestId } : {}),
+        ...(traceId ? { traceId } : {}),
       };
     },
   },
