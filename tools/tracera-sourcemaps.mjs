@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Tracera 1.0 Zero-Dependency Source Map Debug ID Plugins & Symbol Uploader
  *
@@ -129,6 +128,8 @@ export function injectDebugIdIntoCode(code, debugId, bundlePath) {
     : code;
   const keyLiteral = JSON.stringify(normalizedBundle);
   const idLiteral = JSON.stringify(normalizedId);
+  const separator = body.length > 0 && !body.endsWith("\n") ? "\n" : "";
+  const snippetLine = `${body}${separator}`.split("\n").length;
   const snippet =
     `;(function(){try{` +
     `var g=typeof globalThis!=="undefined"?globalThis:typeof window!=="undefined"?window:typeof self!=="undefined"?self:{};` +
@@ -139,8 +140,9 @@ export function injectDebugIdIntoCode(code, debugId, bundlePath) {
     `if(k)m[k]=d;if(s)m[s]=d;` +
     `var r=g._debugIds||(g._debugIds={});` +
     `if(k)r[k]=d;if(s)r[s]=d;` +
+    `var q=g.__TRACERA_DEBUG_ID_RANGES__||(g.__TRACERA_DEBUG_ID_RANGES__=[]);` +
+    `if(s)q.push([s,d,${snippetLine}]);` +
     `}catch(_){}})();`;
-  const separator = body.length > 0 && !body.endsWith("\n") ? "\n" : "";
   const cleanedTrailing = trailingComment
     ? `\n${trailingComment.replace(/^\r?\n/u, "")}`
     : "\n";
@@ -699,7 +701,7 @@ function walkFiles(directory, rootDir = directory) {
 
 /**
  * Injects paired deterministic debugIds across all JS + `.map` pairs in a build
- * directory (useful for standalone MiniApp/UniApp or post-build workflows) and
+ * directory (useful for standalone MiniApp or post-build workflows) and
  * writes `tracera-debug-id-manifest.json`. `files` limits it to the given absolute paths.
  * Nothing is written unless every map can be read.
  */

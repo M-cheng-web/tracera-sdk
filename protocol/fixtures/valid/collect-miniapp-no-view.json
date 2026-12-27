@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "meta": {
     "sentAt": 1800000000000,
-    "sdkName": "@tracera/uniapp",
+    "sdkName": "@tracera/wechat-miniapp",
     "sdkVersion": "1.0.0",
     "runtimePlatform": "wechat_miniapp",
-    "framework": "uniapp",
+    "framework": "wechat-miniapp",
     "sessionId": "session-1",
     "clientId": "client-1"
   },

@@ -185,10 +185,18 @@ describe("platform-neutral protocol v2", () => {
         TRACERA_EVENT_CAPABILITY_PROFILE.BROWSER,
       ),
     ).toThrow(ProtocolValidationError);
+    const miniAppEvent: any = {
+      ...impossibleBrowserEvent,
+      meta: {
+        ...impossibleBrowserEvent.meta,
+        sdkName: "@tracera/wechat-miniapp",
+        runtimePlatform: "wechat_miniapp",
+      },
+    };
     expect(() =>
       parseCollectRequestForCapabilityProfile(
-        impossibleBrowserEvent,
-        TRACERA_EVENT_CAPABILITY_PROFILE.UNIAPP,
+        miniAppEvent,
+        TRACERA_EVENT_CAPABILITY_PROFILE.WECHAT_MINIAPP,
       ),
     ).not.toThrow();
 
@@ -336,7 +344,7 @@ describe("platform-neutral protocol v2", () => {
     const ticket = parseArtifactUploadTicketRequest({
       schemaVersion: 2,
       artifactId: "artifact-42",
-      artifactType: "apple_dsym",
+      artifactType: "dsym",
       debugArtifactId: "debug-42",
       applicationId: "io.tracera.fixture",
       applicationVersion: "1.0.0",
@@ -345,10 +353,10 @@ describe("platform-neutral protocol v2", () => {
       sizeBytes: 1024,
       sha256: "a".repeat(64),
     });
-    expect(ticket.artifactType).toBe("apple_dsym");
+    expect(ticket.artifactType).toBe("dsym");
     const manifest = parseDebugArtifactManifest({
       schemaVersion: 2,
-      artifactType: "apple_dsym",
+      artifactType: "dsym",
       debugArtifactId: "debug-42",
       applicationId: "io.tracera.fixture",
       applicationVersion: "1.0.0",
@@ -476,7 +484,7 @@ describe("platform-neutral protocol v2", () => {
       type: "view",
       name: "page_view",
       route: "/orders/42",
-      data: { navigationType: "uniapp" },
+      data: { navigationType: "wechat_miniapp" },
     };
     delete routeOnly.events[0].pageUrl;
     expect(parseCollectRequest(routeOnly).events[0]).toMatchObject({

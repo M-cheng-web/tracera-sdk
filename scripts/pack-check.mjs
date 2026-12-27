@@ -9,7 +9,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const names = [
   "protocol",
   "browser",
-  "uniapp",
   "wechat-miniapp",
   "plugin-page-spy",
   "plugin-record-screen",
@@ -174,24 +173,16 @@ import {
   type CollectEventV2,
   type CollectResponseV2,
 } from "@tracera/protocol";
-import type {
-  UniAppClient,
-  UniAppContextSnapshot,
-  UniAppLocalEventMap,
-} from "@tracera/uniapp";
 import type { WeChatMiniAppClient } from "@tracera/wechat-miniapp";
 
 declare const browser: TraceraClient;
-declare const uniapp: UniAppClient;
 const browserContext: ClientContextSnapshot = browser.getContext();
-const uniappContext: UniAppContextSnapshot = uniapp.getContext();
 const browserCapture: LocalEventMap[typeof TRACERA_CLIENT_EVENT.CAPTURE] = {
   outcome: "accepted",
   type: TRACERA_EVENT_TYPE.CUSTOM,
   name: "consumer_check",
 };
 const pageViewName = TRACERA_EVENT_NAME.PAGE_VIEW;
-const uniappCapture: UniAppLocalEventMap["capture"] = browserCapture;
 const pluginEvent: PluginEventCandidate = {
   type: TRACERA_EVENT_TYPE.CUSTOM,
   name: "consumer_check",
@@ -227,9 +218,7 @@ const browserOptions: TraceraOptions = {
 };
 void [
   browserContext,
-  uniappContext,
   browserCapture,
-  uniappCapture,
   pluginEvent,
   collectEvent,
   pageViewName,
@@ -337,7 +326,6 @@ parseArtifactUploadTicketRequest({
       [
         "await import('@tracera/protocol')",
         "await import('@tracera/browser')",
-        "await import('@tracera/uniapp')",
         "await import('@tracera/wechat-miniapp')",
         "await import('@tracera/plugin-page-spy')",
         "await import('@tracera/plugin-record-screen')",
@@ -376,7 +364,6 @@ parseArtifactUploadTicketRequest({
       [
         "require('@tracera/protocol')",
         "require('@tracera/browser')",
-        "require('@tracera/uniapp')",
         "require('@tracera/wechat-miniapp')",
       ].join(";\n"),
     ],

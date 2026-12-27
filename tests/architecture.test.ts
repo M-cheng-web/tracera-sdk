@@ -205,13 +205,14 @@ describe("SDK architecture boundaries", () => {
       ) as { scripts?: Record<string, string> };
       expect(packageJson.scripts?.dev, directory).toBeTruthy();
       expect(packageJson.scripts?.["build:example"], directory).toBeTruthy();
-      if (directory === "wechat-miniapp" || directory === "alipay-miniapp") {
+      if (directory === "wechat-miniapp" || directory === "wechat-minigame") {
         expect(
           packageJson.scripts?.["build:example"],
           directory,
         ).toContain("build-miniapp-example.mjs");
+        const entryFile = directory === "wechat-minigame" ? "game.ts" : "app.ts";
         expect(
-          readFileSync(resolve(root, "examples", directory, "app.ts"), "utf8"),
+          readFileSync(resolve(root, "examples", directory, entryFile), "utf8"),
           directory,
         ).toContain("createTracera");
         continue;
@@ -278,7 +279,6 @@ describe("SDK architecture boundaries", () => {
     expect(playground).toContain("cancelExampleTasks();");
     expect(playground).toContain('data-tracera-track-id="example_click_parent"');
     expect(playground).toContain("EXAMPLE_ROUTE.assetScript");
-    expect(playground).toContain('platform?: "browser" | "uniapp"');
     expect(playground).toContain("height:100%;overflow:hidden");
     expect(playground).toContain("client.getContext()");
     expect(playground).not.toContain('class="topbar"');
@@ -317,11 +317,12 @@ describe("SDK architecture boundaries", () => {
       (match) => Number(match[1]),
     );
     expect(ports).toEqual([
-      7300, 7305, 7306, 7307, 7308, 7309, 7310, 7311,
+      7300, 7305, 7306, 7307, 7308, 7310, 7311,
     ]);
     expect(new Set(ports).size).toBe(
       exampleDirectories.filter(
-        (directory) => directory !== "wechat-miniapp",
+        (directory) =>
+          directory !== "wechat-miniapp" && directory !== "wechat-minigame",
       ).length,
     );
   });

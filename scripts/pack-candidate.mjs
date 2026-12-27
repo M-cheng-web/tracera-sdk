@@ -25,7 +25,6 @@ const output = path.resolve(
 const names = [
   "protocol",
   "browser",
-  "uniapp",
   "wechat-miniapp",
   "plugin-page-spy",
   "plugin-record-screen",

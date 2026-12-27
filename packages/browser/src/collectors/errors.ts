@@ -127,6 +127,11 @@ export function createErrorData(
       ? { frames: debugMetadata.frames as unknown as JsonObject[] }
       : {}),
     ...(extra ?? {}),
+    ...(debugMetadata.line !== undefined &&
+    (inferredLocation?.line !== undefined ||
+      explicitSource?.line !== undefined)
+      ? { line: debugMetadata.line }
+      : {}),
     severity,
     ...normalized,
     errorName,

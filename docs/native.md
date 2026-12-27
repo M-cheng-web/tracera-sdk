@@ -50,7 +50,7 @@ Tracera 提供两个职责互不重叠的 CLI，各自面向不同构建宿主�
 | --- | --- | --- |
 | 运行环境 | Node.js 22+ 零外部依赖脚本，适合前端 CI 与开发者本机 | 独立静态编译二进制（无需 Node 运行时），适合 Xcode / Gradle 与原生 CI Runner |
 | 子命令 | `symbols upload`、`release-check`、`verify`、`mcp init` | `manifest`、`upload`、`version` |
-| 符号与制品范围 | Web / H5 / UniApp / 小程序 JS Source Map（调用 `tools/tracera-sourcemaps.mjs`，支持 `debugId` 清单校验与回执后 `--strip`） | iOS dSYM（Mach-O UUID + arch）、Android R8/ProGuard Mapping（`mappingId`）、Android Native ELF（build-id + ABI）及独立大符号归档（最多 2,000 文件、压缩后上限 **200 MiB**、流式无总传输超时） |
+| 符号与制品范围 | Web / H5 / 微信小程序与小游戏 JS Source Map（调用 `tools/tracera-sourcemaps.mjs`，支持 `debugId` 清单校验与回执后 `--strip`） | iOS dSYM（`dsym`，Mach-O UUID + arch）、Android R8/ProGuard Mapping（`proguard`，`mappingId`）、Android Native ELF（`elf`，build-id + ABI）及独立大符号归档（最多 2,000 文件、压缩后上限 **200 MiB**、流式无总传输超时） |
 | 非符号能力 | CI 发版对比门禁（`/api/ci/versions/compare`）、只读 V2 接入连通探针（`/api/collect-verify`）、本地 IDE MCP 配置与 Skills 安装 | 无（专注符号 Manifest 打包与流式上传） |
 | 鉴权凭据 | `symbols upload`：`TRACERA_SYMBOL_KEY`；`release-check`：`TRACERA_PAT`；`verify`：`TRACERA_ACCESS_KEY`；`mcp init`：写入 `TRACERA_PAT` 环境变量引用（Cursor 使用 `${env:TRACERA_PAT}`） | 仅 `TRACERA_SYMBOL_KEY`（`sym_...`，经 `X-Tracera-Symbol-Key` 传递），不接受 `accessKey` 或 PAT |
 
@@ -65,7 +65,7 @@ Tracera 提供两个职责互不重叠的 CLI，各自面向不同构建宿主�
 
 ### JS Source Map 构建插件与 SRI 安全钩子（`tools/tracera-sourcemaps.mjs`）
 
-Web、H5、UniApp 与微信小程序/小游戏可使用零依赖工具 `tools/tracera-sourcemaps.mjs`，同时支持 **Vite、Rollup、Webpack 与 esbuild**：
+Web、H5（含 UniApp H5 / Taro H5）与微信小程序/小游戏（含 UniApp `mp-weixin` / Taro `weapp`）可使用零依赖工具 `tools/tracera-sourcemaps.mjs`，同时支持 **Vite、Rollup、Webpack 与 esbuild**：
 
 - **SRI 与内容哈希之前注入 `debugId`**：在 `renderChunk`（post）+ `generateBundle`（pre）/ Webpack `processAssets`（stage 510，早于 `OPTIMIZE_HASH` 2500）/ esbuild `onEnd`（支持 `write: false`）阶段，将同一确定性 UUID `debugId` 成对注入 JS Bundle（写入 `globalThis.__TRACERA_DEBUG_IDS__`、`globalThis._debugIds` 与 `//# debugId=<uuid>`）与对应 `.map`（`"debugId": "<uuid>"`），并输出逐 chunk 清单 `tracera-debug-id-manifest.json`（映射 `bundlePath -> { debugId, mapFile }`）。由于注入发生在 chunk 哈希与 Subresource Integrity（SRI）计算之前，不会破坏浏览器 SRI 校验。`--strip-comment` 是例外：它在构建后删除脚本末尾的 `sourceMappingURL` 注释，会使已经写入页面的 SRI 摘要失效，启用 SRI 时不要使用。
 - **标识跟随源码**：`debugId` 由产物代码与原始源码共同决定，相同构建得到相同标识，只改注释也会得到新标识。多个入口、格式或多次构建写入同一目录时，清单会合并。

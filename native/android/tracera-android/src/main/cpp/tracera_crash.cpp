@@ -449,26 +449,42 @@ const LoadedImage* image_for(uintptr_t address) {
   return nullptr;
 }
 
-bool is_debuggerd_or_default_handler(const struct sigaction& oldact) {
+bool is_debuggerd_or_default_handler(const struct sigaction& oldact,
+                                     const struct sigaction* sigabrt_oldact) {
   if ((oldact.sa_flags & SA_SIGINFO) == 0) {
     return oldact.sa_handler == SIG_DFL || oldact.sa_handler == SIG_IGN ||
            oldact.sa_handler == nullptr;
   }
   if (oldact.sa_sigaction == nullptr) return true;
+
+  // Any handler installed identically on both SIGABRT and SIGSEGV/SIGBUS is a
+  // fatal crash reporter (such as Android debuggerd_signal_handler or Crashpad),
+  // never a recoverable VM guard-page fault handler.
+  if (sigabrt_oldact != nullptr &&
+      (sigabrt_oldact->sa_flags & SA_SIGINFO) != 0 &&
+      sigabrt_oldact->sa_sigaction == oldact.sa_sigaction) {
+    return true;
+  }
+
   Dl_info info{};
-  if (dladdr(reinterpret_cast<const void*>(oldact.sa_sigaction), &info) != 0) {
-    if (info.dli_sname != nullptr && std::strstr(info.dli_sname, "debuggerd") != nullptr) {
-      return true;
-    }
-    if (info.dli_fname != nullptr) {
-      if (std::strstr(info.dli_fname, "libdebuggerd") != nullptr ||
-          std::strstr(info.dli_fname, "tombstoned") != nullptr ||
-          std::strstr(info.dli_fname, "libsigchain") != nullptr ||
-          std::strstr(info.dli_fname, "app_process") != nullptr ||
-          std::strstr(info.dli_fname, "/libc.so") != nullptr) {
-        return true;
-      }
-    }
+  // On Android 15+, debuggerd_signal_handler may not resolve via dladdr.
+  // Never assume an unresolvable handler is a recoverable VM handler.
+  if (dladdr(reinterpret_cast<const void*>(oldact.sa_sigaction), &info) == 0) {
+    return true;
+  }
+  if (info.dli_sname != nullptr && std::strstr(info.dli_sname, "debuggerd") != nullptr) {
+    return true;
+  }
+  if (info.dli_fname == nullptr) {
+    return true;
+  }
+  if (std::strstr(info.dli_fname, "libdebuggerd") != nullptr ||
+      std::strstr(info.dli_fname, "tombstoned") != nullptr ||
+      std::strstr(info.dli_fname, "libsigchain") != nullptr ||
+      std::strstr(info.dli_fname, "app_process") != nullptr ||
+      std::strstr(info.dli_fname, "/system/bin/") != nullptr ||
+      std::strstr(info.dli_fname, "/libc.so") != nullptr) {
+    return true;
   }
   return false;
 }
@@ -477,13 +493,15 @@ void classify_previous_vm_handlers() {
   for (int sig = 0; sig < NSIG; sig++) {
     oldact_may_recover[sig] = 0;
   }
+  struct sigaction sigabrt_oldact{};
+  const bool has_sigabrt = (xcc_signal_crash_get_oldact(SIGABRT, &sigabrt_oldact) == 0);
   static constexpr int recoverable_candidates[] = {SIGSEGV, SIGBUS};
   for (const int sig : recoverable_candidates) {
     struct sigaction oldact{};
     if (xcc_signal_crash_get_oldact(sig, &oldact) == 0 &&
         (oldact.sa_flags & SA_SIGINFO) != 0 &&
         oldact.sa_sigaction != nullptr &&
-        !is_debuggerd_or_default_handler(oldact)) {
+        !is_debuggerd_or_default_handler(oldact, has_sigabrt ? &sigabrt_oldact : nullptr)) {
       oldact_may_recover[sig] = 1;
     }
   }
@@ -845,7 +863,7 @@ Java_io_tracera_sdk_NativeCrashIntegration_nativeBinaryImages(JNIEnv* env, jclas
         img.build_id,
         abi,
         img.name,
-        static_cast<unsigned long long>(img.start),
+        static_cast<unsigned long long>(img.load_bias != 0 ? img.load_bias : img.start),
         static_cast<unsigned long long>(img.size_bytes));
     jstring value = env->NewStringUTF(line);
     env->SetObjectArrayElement(result, static_cast<jsize>(index), value);

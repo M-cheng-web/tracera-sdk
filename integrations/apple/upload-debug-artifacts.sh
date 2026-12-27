@@ -42,7 +42,7 @@ manifest="$DERIVED_FILE_DIR/tracera-debug-manifest.json"
 archive="$DERIVED_FILE_DIR/tracera-debug-artifact.zip"
 
 "$TRACERA_ARTIFACTS_CLI" manifest \
-  --type apple_dsym \
+  --type dsym \
   --input "$DWARF_DSYM_FOLDER_PATH/$DWARF_DSYM_FILE_NAME" \
   --application-id "$PRODUCT_BUNDLE_IDENTIFIER" \
   --application-version "$MARKETING_VERSION" \

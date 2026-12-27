@@ -1,6 +1,6 @@
 # 框架与运行时
 
-先在 Tracera Admin 创建应用并取得 `serverUrl + accessKey`。Tracera 1.0 中，全部 Web 框架（Vue 2/3、React、Nuxt、Next、Angular、Svelte 与 Electron Renderer）均直接安装 `@tracera/browser`，不再需要独立的框架包装包。同一 JavaScript Realm 只能存在一个活动 Client。
+先在 Tracera Admin 创建应用并取得 `serverUrl + accessKey`。Tracera 1.0 中，全部 Web 框架（Vue 2/3、React、Nuxt、Next、Angular、Svelte 与 Electron Renderer）均直接安装 `@tracera/browser`，不再需要独立的框架包装包；UniApp 与 Taro 跨端工程在 H5 与微信小程序编译目标上分别直接复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`。同一 JavaScript Realm 只能存在一个活动 Client。
 
 > Tracera SDK 不发布到 npm Registry；下文中的 `.tgz` 离线包均来自同版本 `tracera-release` 对应的目标交付 ZIP（或在源码仓库本地执行 `pnpm delivery:candidate` 生成）。
 
@@ -148,49 +148,6 @@ export default defineNuxtPlugin((nuxtApp) => {
 
 `.client.ts` 插件仅在浏览器执行，不会在 SSR 中初始化；通过关闭 `integrations.pageView` 交由路由器作为唯一页面权威。
 
-## UniApp
-
-UniApp 是独立主运行时，不与 `@tracera/browser` 同时安装。它当前属于源码级预览，必须在最终 H5、微信小程序或 App 目标中人工验证。
-
-```bash
-pnpm add ./tracera-sdk-uniapp-1.0.0.tgz
-```
-
-```ts
-import { createTraceraUniApp, wrapRequest } from "@tracera/uniapp";
-
-export const tracera = createTraceraUniApp({
-  uni,
-  serverUrl: "https://tracera.example.com/api",
-  accessKey: "application-access-key",
-});
-
-// 只有宿主的 uni.request 无法自动包装时才需要手动封装，否则同一请求会上报两次：
-export const observedRequest =
-  tracera.getStatus().requestInstrumentation === "readonly_host"
-    ? wrapRequest(tracera, uni.request.bind(uni))
-    : uni.request;
-
-// 绑定到 App 的 onLaunch。前后台切换由 SDK 通过 uni.onAppShow / uni.onAppHide 自动采集；
-// 只有宿主没有这两个 API 时才手动调用 tracera.onAppShow() / tracera.onAppHide()。
-export const onAppLaunch = () => tracera.onAppLaunch("cold");
-
-// 分别绑定到当前 Page 的进入和离开回调
-export const onPageShow = (route: string) =>
-  tracera.reportPageView({ route });
-export const onPageHide = () => tracera.onPageHide("navigation");
-```
-
-**H5 发行构建必须关闭 `uni` 摇树**，否则工具链会把全局 `uni` 替换为空对象，SDK 无法采集。在 `manifest.json` 中设置：
-
-```json
-{ "h5": { "optimization": { "treeShaking": { "enable": false } } } }
-```
-
-运行时不可用或编译目标不受支持（例如支付宝、抖音小程序）时，SDK 不会向宿主抛错，也不会上报：它在控制台提示一次，并在 `getDiagnostics()` 中记录 `UNI_RUNTIME_UNAVAILABLE` 或 `UNI_PLATFORM_UNSUPPORTED`。传入的对象不是全局 `uni`（例如 `{ request: uni.request }`）时，`requestInstrumentation` 为 `readonly_host`，业务请求需要用 `wrapRequest` 封装。
-
-它只使用未包装的原始 `uni.request` 进行自身上报，不使用 fetch 或 Beacon；`runtimePlatform` 上报真实编译目标（H5 为 `web`、微信小程序为 `wechat_miniapp`、App 为 `ios` / `android`）并保持 `framework: "uniapp"`。对 `uni.request` 的观测遵循零 Promise 破坏原则，不会向无回调调用注入 `success`/`fail`。宿主拥有客观计时时，才调用 `reportAppStartPerformance` 或 `reportPageRender`，不得估算缺失时长。不同目标的 App/Page 生命周期绑定方式不同，仓库 `consumers/uniapp` 是完整宿主接线参考。
-
 ## 微信小程序与小游戏
 
 原生微信小程序与小游戏使用 `@tracera/wechat-miniapp`：
@@ -211,6 +168,7 @@ export const miniAppClient = createTraceraWeChatMiniApp({
   wx,
   serverUrl: "https://tracera.example.com/api",
   accessKey: "application-access-key",
+  appVersion: "1.0.0",
 });
 
 // 只有 wx.request 为只读/冻结属性时才需要手动封装，否则同一请求会上报两次：
@@ -224,8 +182,89 @@ export const miniGameClient = createTraceraWeChatMiniGame({
   wx,
   serverUrl: "https://tracera.example.com/api",
   accessKey: "application-access-key",
+  appVersion: "1.0.0",
 });
 ```
+
+## UniApp（Vue 3，H5 + 微信小程序）
+
+Tracera 不维护独立的 `@tracera/uniapp` 跨端大包。UniApp Vue 3 工程在 **H5** 目标复用 `@tracera/browser`，在 **微信小程序（`mp-weixin`）** 目标复用 `@tracera/wechat-miniapp`；请在 Tracera 中分别为 Web/H5 与微信小程序创建两个独立应用并绑定各自的 `accessKey`：
+
+```bash
+pnpm add ./tracera-sdk-browser-1.0.0.tgz ./tracera-sdk-wechat-miniapp-1.0.0.tgz
+```
+
+在 `src/main.ts` 顶层（**必须在 `createApp()` 与挂载之前执行**）通过条件编译初始化，确保微信小程序产物中 `createTraceraWeChatMiniApp(...)` 先于 `App(...)` / `Page(...)` 注册且 H5/微信两端互不打入对方依赖：
+
+```ts
+// src/main.ts
+import { createSSRApp } from "vue";
+import App from "./App.vue";
+
+// #ifdef H5
+import { createTracera } from "@tracera/browser";
+export const tracera = createTracera({
+  serverUrl: "https://tracera.example.com/api",
+  accessKey: import.meta.env.VITE_TRACERA_H5_KEY,
+  appVersion: "1.0.0",
+});
+// #endif
+
+// #ifdef MP-WEIXIN
+import { createTraceraWeChatMiniApp } from "@tracera/wechat-miniapp";
+export const tracera = createTraceraWeChatMiniApp({
+  serverUrl: "https://tracera.example.com/api",
+  accessKey: import.meta.env.VITE_TRACERA_WX_KEY,
+  appVersion: "1.0.0",
+});
+// #endif
+
+export function createApp() {
+  const app = createSSRApp(App);
+  app.config.globalProperties.$tracera = tracera;
+  return { app };
+}
+```
+
+SourceMap 注入与上传：在 `vite.config.js` 中直接挂载 `@tracera/browser/sourcemaps` 的 `traceraViteSourceMapsPlugin()` 并开启 `build.sourcemap: true`。H5 构建会在 `dist/build/h5` 直接产出 `.map` 与 `tracera-debug-id-manifest.json`；`mp-weixin` 构建会把配对 `debugId` 注入到 `app.js` 等 chunk 中，CI 上传时对实际生成 `.map` 的目录运行 `tracera-cli symbols upload`。
+
+> **明确不支持边界**：支付宝/抖音/百度/快手/鸿蒙小程序与 UniApp App-Plus / UniApp X 原生壳不在 Tracera 1.0 官方支持范围内。需要原生 App 崩溃与符号还原请使用 iOS / Android 原生 SDK。
+
+## Taro（React / Vue，H5 + 微信小程序）
+
+Tracera 不维护独立的 `@tracera/taro` 包装包。Taro 4 工程通过 **多端文件约定（`src/tracera.h5.ts` 与 `src/tracera.weapp.ts`）** 在编译期彻底隔离两端依赖，避免把浏览器 `web-vitals` 打进微信小程序包：
+
+```ts
+// src/tracera.h5.ts（仅 H5 构建解析）
+import { createTracera } from "@tracera/browser";
+
+export const tracera = createTracera({
+  serverUrl: "https://tracera.example.com/api",
+  accessKey: process.env.TARO_APP_TRACERA_H5_KEY || "",
+  appVersion: "1.0.0",
+});
+```
+
+```ts
+// src/tracera.weapp.ts（仅微信小程序构建解析）
+import { createTraceraWeChatMiniApp } from "@tracera/wechat-miniapp";
+
+export const tracera = createTraceraWeChatMiniApp({
+  serverUrl: "https://tracera.example.com/api",
+  accessKey: process.env.TARO_APP_TRACERA_WEAPP_KEY || "",
+  appVersion: "1.0.0",
+});
+```
+
+在 `src/app.ts` 第一行引入 `./tracera`（Taro 编译 `weapp` 时会先执行入口模块 `common.js`，再调用全局 `App(createReactApp(...))`，因此 SDK 会完整拦截 `App`/`Page`/`Component`/`wx.request`）。在 `config/index.js` 开启 `mini: { enableSourceMap: true, sourceMapType: "source-map" }` 与 `h5: { enableSourceMap: true }`，构建完成后对 `dist/weapp` 和 `dist/h5` 分别运行：
+
+```bash
+node node_modules/@tracera/wechat-miniapp/tools/tracera-sourcemaps.mjs inject --dir dist/weapp
+TRACERA_SYMBOL_KEY=sym_... node node_modules/@tracera/wechat-miniapp/tools/tracera-cli.mjs symbols upload \
+  --server-url https://tracera.example.com/api --dir dist/weapp --release 1.0.0 --strip
+```
+
+> **明确不支持边界**：支付宝/抖音/百度/快手/鸿蒙小程序与 Taro RN 不在 Tracera 1.0 官方支持范围内。
 
 ## Angular、Next、Svelte 与 Electron Renderer
 
@@ -255,8 +294,9 @@ pnpm add ./tracera-sdk-browser-1.0.0.tgz
 | Vue 3 | 3.4–3.x |
 | React | 18–19 |
 | Nuxt | 3.15–4.x 结构契约中的 Client Runtime |
-| UniApp | 源码级预览；确定性宿主测试，并完成 H5、微信小程序与 App 目标构建；未做开发者工具、原生壳或真机验证 |
-| 微信小程序与小游戏 | 源码级预览；确定性宿主测试（含冻结 `wx.request` 降级与小游戏错误/内存告警）；未做开发者工具或真机验证 |
+| 微信小程序与小游戏 | 确定性宿主测试（含冻结 `wx.request` 降级、`Retry-After` 退避与小游戏错误/内存告警）+ 开发者工具自动化探针 |
+| UniApp（H5 / `mp-weixin`） | 复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`，通过 Vue 3 实编译与 SourceMap Debug ID 注入验证 |
+| Taro（H5 / `weapp`） | 复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`，通过 Taro 4 React 实编译与 SourceMap Debug ID 注入验证 |
 | Electron | 仅 Renderer 中的 Browser SDK |
 
 Peer 范围表示仓库已验证的主要契约，不保证每一种平台专属构建工具。正式支持与预览的完整证据边界见[平台选择](./platforms.md)。

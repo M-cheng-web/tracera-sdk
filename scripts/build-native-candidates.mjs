@@ -77,7 +77,9 @@ try {
     await cp(appleApslLicense, path.join(appleStage, "LICENSE-APSL-2.0"));
   }
   const appleArchive = `tracera-apple-${version}.tar.gz`;
-  execFileSync("tar", ["-C", appleStage, "-czf", path.join(stage, appleArchive), "."]);
+  execFileSync("tar", ["-C", appleStage, "-czf", path.join(stage, appleArchive), "."], {
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
   await rm(appleStage, { recursive: true, force: true });
 
   const isolatedApple = path.join(stage, "isolated-apple");

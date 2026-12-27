@@ -51,6 +51,7 @@ type manifest struct {
 	ArtifactType       string                `json:"artifactType"`
 	DebugArtifactID    string                `json:"debugArtifactId"`
 	DebugID            string                `json:"debugId,omitempty"`
+	DebugIDs           []string              `json:"debugIds,omitempty"`
 	MappingID          string                `json:"mappingId,omitempty"`
 	Arch               string                `json:"arch,omitempty"`
 	ApplicationID      string                `json:"applicationId"`
@@ -108,7 +109,7 @@ func run(arguments []string) error {
 func runManifest(arguments []string) error {
 	flags := flag.NewFlagSet("manifest", flag.ContinueOnError)
 	input := flags.String("input", "", "artifact file or directory")
-	artifactType := flags.String("type", "", "debug artifact type (apple_dsym|android_mapping|android_native_symbols|browser_sourcemap)")
+	artifactType := flags.String("type", "", "debug artifact type (dsym|proguard|elf|sourcemap_bundle)")
 	applicationID := flags.String("application-id", "", "application identifier")
 	applicationVersion := flags.String("application-version", "", "application version")
 	buildNumber := flags.String("build-number", "", "build number")
@@ -238,6 +239,22 @@ func buildManifestWithOptions(input, artifactType, applicationID, applicationVer
 	var total int64
 	var binaryImages []manifestBinaryImage
 	var extractedDebugID string
+	var extractedDebugIDs []string
+	seenDebugIDs := map[string]struct{}{}
+	recordDebugID := func(value string) {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return
+		}
+		if extractedDebugID == "" {
+			extractedDebugID = trimmed
+		}
+		if _, exists := seenDebugIDs[trimmed]; exists {
+			return
+		}
+		seenDebugIDs[trimmed] = struct{}{}
+		extractedDebugIDs = append(extractedDebugIDs, trimmed)
+	}
 	var extractedMappingID string
 	var extractedArchs []string
 	seenArchs := map[string]struct{}{}
@@ -267,25 +284,21 @@ func buildManifestWithOptions(input, artifactType, applicationID, applicationVer
 		result.Files = append(result.Files, manifestFile{Path: file.path, SizeBytes: sizeBytes, SHA256: digest})
 
 		switch artifactType {
-		case "apple_dsym":
+		case "dsym":
 			if images := extractMachOBinaryImages(file.absolute, file.path); len(images) > 0 {
 				binaryImages = append(binaryImages, images...)
 				for _, img := range images {
-					if extractedDebugID == "" && img.UUID != "" {
-						extractedDebugID = img.UUID
-					}
+					recordDebugID(img.UUID)
 					recordArch(img.Arch)
 				}
 			}
-		case "android_native_symbols":
+		case "elf":
 			if img, ok := extractELFBinaryImage(file.absolute, file.path); ok {
 				binaryImages = append(binaryImages, img)
-				if extractedDebugID == "" && img.BuildID != "" {
-					extractedDebugID = img.BuildID
-				}
+				recordDebugID(img.BuildID)
 				recordArch(img.ABI)
 			}
-		case "android_mapping":
+		case "proguard":
 			if extractedMappingID == "" {
 				if parsedID := extractR8MappingID(file.absolute); parsedID != "" {
 					extractedMappingID = parsedID
@@ -293,10 +306,10 @@ func buildManifestWithOptions(input, artifactType, applicationID, applicationVer
 					extractedMappingID = "r8-" + digest[:32]
 				}
 			}
-		case "browser_sourcemap":
-			if extractedDebugID == "" && strings.HasSuffix(strings.ToLower(file.path), ".map") {
+		case "sourcemap_bundle":
+			if strings.HasSuffix(strings.ToLower(file.path), ".map") {
 				if parsedID := extractSourcemapDebugID(file.absolute); parsedID != "" {
-					extractedDebugID = parsedID
+					recordDebugID(parsedID)
 				}
 			}
 		}
@@ -307,12 +320,29 @@ func buildManifestWithOptions(input, artifactType, applicationID, applicationVer
 
 	if opts.DebugID != "" {
 		result.DebugID = opts.DebugID
-	} else if extractedDebugID != "" {
-		result.DebugID = extractedDebugID
-	} else if artifactType == "browser_sourcemap" {
-		return manifest{}, nil, errors.New("no debugId found in any .map file; run `node tools/tracera-sourcemaps.mjs inject --dir <dir>` before packaging")
-	} else if artifactType != "android_mapping" {
-		result.DebugID = result.DebugArtifactID
+		recordDebugID(opts.DebugID)
+	}
+	if len(extractedDebugIDs) > 0 {
+		sort.Strings(extractedDebugIDs)
+		result.DebugIDs = extractedDebugIDs
+	}
+	if opts.DebugID == "" {
+		if len(extractedDebugIDs) > 1 {
+			// Derive a deterministic composite top-level debugId from ALL sorted object IDs so
+			// multi-.so / multi-framework uploads never collide with HTTP 409 when an unchanged
+			// dependency (e.g. libc++_shared.so) sorts alphabetically before an updated app .so.
+			sum := sha256.Sum256([]byte("tracera-multi-debug-v1\x00" + strings.Join(extractedDebugIDs, "\x00")))
+			b := sum[:16]
+			b[6] = (b[6] & 0x0f) | 0x40
+			b[8] = (b[8] & 0x3f) | 0x80
+			result.DebugID = fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+		} else if extractedDebugID != "" {
+			result.DebugID = extractedDebugID
+		} else if artifactType == "sourcemap_bundle" {
+			return manifest{}, nil, errors.New("no debugId found in any .map file; run `node tools/tracera-sourcemaps.mjs inject --dir <dir>` before packaging")
+		} else if artifactType != "proguard" {
+			result.DebugID = result.DebugArtifactID
+		}
 	}
 
 	if opts.MappingID != "" {
@@ -672,18 +702,10 @@ func writeArchive(destination string, encodedManifest []byte, sources []sourceFi
 }
 
 func symbolKindForArtifactType(artifactType string) (string, error) {
-	switch artifactType {
-	case "apple_dsym":
-		return "dsym", nil
-	case "android_mapping":
-		return "proguard", nil
-	case "android_native_symbols":
-		return "elf", nil
-	case "browser_sourcemap":
-		return "sourcemap_bundle", nil
-	default:
+	if !validArtifactType(artifactType) {
 		return "", fmt.Errorf("unsupported artifact type %q", artifactType)
 	}
+	return artifactType, nil
 }
 
 func runUpload(arguments []string, client *http.Client) error {
@@ -955,7 +977,7 @@ func streamBinaryUpload(client *http.Client, method, endpoint string, headers ma
 
 func validArtifactType(value string) bool {
 	switch value {
-	case "apple_dsym", "android_mapping", "android_native_symbols", "browser_sourcemap":
+	case "dsym", "proguard", "elf", "sourcemap_bundle":
 		return true
 	}
 	return false

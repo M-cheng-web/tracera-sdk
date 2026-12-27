@@ -73,7 +73,7 @@ type CollectRequestV2 = {
 
 `meta.attribution` 是可选的 Session 首触渠道事实，`source` 必填，其余维度可选；每个值最多 120 个 Unicode 字符，完整对象最多 1 KiB，未知字段和控制字符会被拒绝。Browser/H5 只在新 Session 建立时读取 `utm_source`、`utm_medium`、`utm_campaign`、`utm_content`、`utm_term`，重复参数取第一个值，页面跳转不会覆盖。协议不保存完整 Query String，也不提供任意渠道 Metadata 入口。
 
-`runtimePlatform` 始终描述真实宿主。Browser 与 Electron Renderer 使用 `web`；UniApp 上报其编译目标，并增加 `framework: "uniapp"`。Framework 绝不编码为 Platform。语言中立权威位于根 `protocol/`；`@tracera/protocol` 是其不依赖 DOM 的可执行 TypeScript Parser。
+`runtimePlatform` 始终描述真实宿主：Browser、H5（含 UniApp H5 / Taro H5）与 Electron Renderer 使用 `web`；微信小程序（含 UniApp `mp-weixin` / Taro `weapp`）使用 `wechat_miniapp`；微信小游戏使用 `wechat_minigame`；原生 App 使用 `ios` / `android`。Framework 绝不编码为 Platform。语言中立权威位于根 `protocol/`；`@tracera/protocol` 是其不依赖 DOM 的可执行 TypeScript Parser。
 
 只有包含至少一个有效插件 Signal 时，Events 才可以为空。服务端必须避免把插件 Signal 写入遥测详情存储。
 
@@ -91,7 +91,7 @@ type CollectRequestV2 = {
 | `error` | `handled`、`javascript`、`unhandled_rejection`、`console`、`resource`、`blank_screen`、`native_crash`、`anr`、`app_hang` |
 | `custom` | 有界的用户自定义稳定名称 |
 
-事件目录定义统一 Collect V2 能表达的全部客观事实，不代表每个采集端都会产生全部事件。公共能力 Profile 分别声明 Browser、UniApp、微信小程序、微信小游戏、Apple 与 Android 可以产生的事件集合（支持完整 `(runtimePlatform × sdkProfile)` 能力矩阵，包括 `web × uniapp`）；同一事件在所有 Profile 中保持相同语义和线结构，端上只能收窄必填字段或省略没有事实来源的可选字段。服务端可以按应用配置校验 Profile，但不能据此创造第二套线协议。
+事件目录定义统一 Collect V2 能表达的全部客观事实，不代表每个采集端都会产生全部事件。公共能力 Profile 分别声明 Browser、微信小程序、微信小游戏、Apple 与 Android 5 个运行域可以产生的事件集合；同一事件在所有 Profile 中保持相同语义和线结构，端上只能收窄必填字段或省略没有事实来源的可选字段。服务端按应用 `projectType` 校验 Profile，不能据此创造第二套线协议。
 
 `view/page_view` 是单个 Document 或 SPA Route View 的即时开始事实。`view/page_end` 是可选终止事实，携带前台可见 `durationMs` 与固定 Reason：`navigation | pagehide | bfcache | session_reset | destroy`。两条事实保留相同的采集时 `viewId`、Page 与 Route。兼容服务端将它们合并为一个页面产品实体；缺少终止事实表示时长未知，不是零。宿主必须只选择一个路由权威：Browser History/Hash 自动采集，或框架适配器调用 `reportPageView`，绝不能同时使用。框架 Route 使用稳定 Pathname 并排除 Query/Hash 基数；Browser 自动采集为 Hash Router 应用保留 Hash Route。
 
@@ -99,7 +99,7 @@ type CollectRequestV2 = {
 
 真实 JavaScript `Error` 值保留其有界真实 Stack。非 Error 抛出值使用 `errorName: "NonErrorThrown"`、有界安全序列化，并且不伪造 Stack。错误事件最多包含三个扁平 `causes` Entry；Cycle 会终止 Chain，每项仍受事件大小限制。
 
-Browser、UniApp 与微信小程序/小游戏的 `javascript`、`unhandled_rejection`、`handled` 与携带 `Error` 实例的 `console` 错误均可包含原子 Source Location（脱敏 `sourceUrl`、从 1 开始的 `line` 与非负 `column`）、`bundlePath`、`debugId`（来自构建期注入的 `globalThis.__TRACERA_DEBUG_IDS__` / `globalThis._debugIds`）、结构化 `frames`（每帧可选 `file`、`bundlePath`、`functionName`、`line`、`column`、`debugId`）、可选自定义聚类键 `fingerprint` 以及最近有界操作轨迹 `breadcrumbs`（最多 30 条）。Collector 优先使用显式 `ErrorEvent` Position，否则使用真实 Stack 中第一个有效应用 Frame。运行时未提供可信位置时相关位置字段省略；SDK 绝不伪造 `0/0`。兼容服务端应原样保留这些事实，不通过解析 Stack String 猜测位置。UniApp 与小程序保持同一错误结构，但不伪造 Browser URL。
+Browser 与微信小程序/小游戏的 `javascript`、`unhandled_rejection`、`handled` 与携带 `Error` 实例的 `console` 错误均可包含原子 Source Location（脱敏 `sourceUrl`、从 1 开始的 `line` 与非负 `column`）、`bundlePath`、`debugId`（来自构建期注入的 `globalThis.__TRACERA_DEBUG_IDS__` / `globalThis._debugIds`）、结构化 `frames`（每帧可选 `file`、`bundlePath`、`functionName`、`line`、`column`、`debugId`）、可选自定义聚类键 `fingerprint` 以及最近有界操作轨迹 `breadcrumbs`（最多 30 条）。Collector 优先使用显式 `ErrorEvent` Position，否则使用真实 Stack 中第一个有效应用 Frame。运行时未提供可信位置时相关位置字段省略；SDK 绝不伪造 `0/0`。兼容服务端应原样保留这些事实，不通过解析 Stack String 猜测位置。微信小程序/小游戏保持同一错误结构，但不伪造 Browser URL。
 
 `interaction/click` 将业务归因与 DOM Location 分离。Collector 沿组合 DOM Path 查找最近的显式 `data-tracera-track-id`；只有 Path 中没有显式 Target 时才使用注册 Target。`trackingId` 与 `trackingName` 描述业务 Target，`targetTag`、可选 `targetId` 与 `targetPath` 描述真实点击元素。`targetPath` 是有界 CSS-like 结构路径，可以包含 Parent Chain；它不是 XPath 或无界原始 DOM Snapshot。不采集 Text Content、Coordinate 或任意 DOM Attribute。
 
@@ -168,7 +168,7 @@ Build 级 Debug Artifact / 符号文件采用独立的符号上传接口：
 
 - 鉴权仅接受项目级符号密钥 `x-tracera-symbol-key: sym_...`（环境变量 `TRACERA_SYMBOL_KEY`，不可与公开采集 `accessKey` 混用）。
 - 支持 `"application/zip"` 流式分片上传，压缩后上限 **200 MiB**（`TRACERA_PROTOCOL_LIMITS.debugArtifactBytes = 209715200`）；单归档最多 2,000 个安全相对路径文件。
-- 严格类型包括 `apple_dsym`、`android_mapping`、`android_native_symbols` 与 `browser_sourcemap`（符号接口 `kind: "sourcemap_bundle"`）。制品入库后不可覆盖，重复提交不同摘要返回 `409 SYMBOL_ARTIFACT_IMMUTABLE`。
+- 严格类型统一为 `dsym`、`proguard`、`elf` 与 `sourcemap_bundle`（CLI 与符号接口一致）。制品入库后不可覆盖，重复提交不同摘要返回 `409 SYMBOL_ARTIFACT_IMMUTABLE`。
 
 ## 插件 Signal 与 Control
 

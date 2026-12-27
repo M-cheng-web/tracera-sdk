@@ -5,7 +5,7 @@ description: 发版或灰度发布后，通过 Tracera 只读 MCP（POST /api/mc
 
 # Tracera 发版验收与版本对比巡检工作流（`tracera-release-check`）
 
-本 Skill 面向刚完成新版 Web / 小程序 / UniApp / 原生 App 发布或灰度的研发与测试工程师，通过 Tracera 只读 MCP 在终端或 IDE 内完成 10 秒客观发版验收。
+本 Skill 面向刚完成新版 Web / 微信小程序 / 微信小游戏 / 原生 App 发布或灰度的研发与测试工程师，通过 Tracera 只读 MCP 在终端或 IDE 内完成 10 秒客观发版验收。
 
 ## 1. 前置前提
 

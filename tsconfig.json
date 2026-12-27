@@ -12,9 +12,7 @@
       "@tracera/browser/plugin": ["packages/browser/src/plugin.ts"],
       "@tracera/plugin-page-spy": ["packages/plugin-page-spy/src/index.ts"],
       "@tracera/plugin-record-screen": ["packages/plugin-record-screen/src/index.ts"],
-      "@tracera/uniapp": ["packages/uniapp/src/index.ts"],
-      "@tracera/wechat-miniapp": ["packages/wechat-miniapp/src/index.ts"],
-      "@tracera/alipay-miniapp": ["packages/alipay-miniapp/src/index.ts"]
+      "@tracera/wechat-miniapp": ["packages/wechat-miniapp/src/index.ts"]
     },
     "lib": ["ES2020", "DOM", "DOM.Iterable"],
     "strict": true,

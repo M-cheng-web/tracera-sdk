@@ -34,7 +34,7 @@ func TestArchiveValidationRejectsTamperedFileContent(t *testing.T) {
 	if err := os.WriteFile(source, []byte("original"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	metadata, _, err := buildManifest(source, "android_native_symbols", "io.tracera.test", "1", "1")
+	metadata, _, err := buildManifest(source, "elf", "io.tracera.test", "1", "1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestManifestExtractsMachOUUIDAndArch(t *testing.T) {
 	if err := os.WriteFile(dwarfFile, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	metadata, _, err := buildManifest(dir, "apple_dsym", "io.tracera.ios", "1.0.0", "10")
+	metadata, _, err := buildManifest(dir, "dsym", "io.tracera.ios", "1.0.0", "10")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestManifestExtractsELFBuildIDAndABI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	metadata, _, err := buildManifest(dir, "android_native_symbols", "io.tracera.android", "1.0.0", "10")
+	metadata, _, err := buildManifest(dir, "elf", "io.tracera.android", "1.0.0", "10")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +171,81 @@ func TestManifestExtractsELFBuildIDAndABI(t *testing.T) {
 	}
 }
 
+func makeSyntheticElfWithBuildID(buildID []byte) []byte {
+	note := bytes.NewBuffer(nil)
+	_ = binary.Write(note, binary.LittleEndian, uint32(4))
+	_ = binary.Write(note, binary.LittleEndian, uint32(len(buildID)))
+	_ = binary.Write(note, binary.LittleEndian, uint32(3))
+	note.Write([]byte("GNU\x00"))
+	note.Write(buildID)
+	const ehdrSize = 64
+	const phdrSize = 56
+	noteOffset := uint64(ehdrSize + phdrSize)
+	noteSize := uint64(note.Len())
+	elfBuf := bytes.NewBuffer(nil)
+	elfBuf.Write([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0})
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(3))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(183))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint32(1))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint64(0))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint64(ehdrSize))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint64(0))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint32(0))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(ehdrSize))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(phdrSize))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(0))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(0))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint16(0))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint32(4))
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint32(4))
+	_ = binary.Write(elfBuf, binary.LittleEndian, noteOffset)
+	_ = binary.Write(elfBuf, binary.LittleEndian, noteOffset)
+	_ = binary.Write(elfBuf, binary.LittleEndian, noteOffset)
+	_ = binary.Write(elfBuf, binary.LittleEndian, noteSize)
+	_ = binary.Write(elfBuf, binary.LittleEndian, noteSize)
+	_ = binary.Write(elfBuf, binary.LittleEndian, uint64(4))
+	elfBuf.Write(note.Bytes())
+	return elfBuf.Bytes()
+}
+
+func TestManifestMultiObjectCompositeDebugIDPreventsVersionCollision(t *testing.T) {
+	sharedDep := makeSyntheticElfWithBuildID([]byte{0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11})
+	appV1 := makeSyntheticElfWithBuildID([]byte{0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa})
+	appV2 := makeSyntheticElfWithBuildID([]byte{0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb})
+
+	buildRelease := func(appBytes []byte, version string) manifest {
+		dir := t.TempDir()
+		abiDir := filepath.Join(dir, "arm64-v8a")
+		if err := os.MkdirAll(abiDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(abiDir, "libc++_shared.so"), sharedDep, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(abiDir, "libmy_app.so"), appBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m, _, err := buildManifest(dir, "elf", "io.tracera.android", version, "10")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	m1 := buildRelease(appV1, "1.0.0")
+	m2 := buildRelease(appV2, "1.0.1")
+	if m1.DebugID == m2.DebugID {
+		t.Fatalf("expected distinct composite debugId across releases with shared dependency, both got %q", m1.DebugID)
+	}
+	if m1.DebugID == "1111111111111111" {
+		t.Fatalf("expected composite debugId instead of alphabetically-first dependency buildId")
+	}
+	if len(m1.DebugIDs) != 2 || len(m2.DebugIDs) != 2 {
+		t.Fatalf("expected both individual buildIds in debugIds: v1=%v v2=%v", m1.DebugIDs, m2.DebugIDs)
+	}
+}
+
 func TestManifestExtractsR8MappingID(t *testing.T) {
 	dir := t.TempDir()
 	mapping := filepath.Join(dir, "mapping.txt")
@@ -178,7 +253,7 @@ func TestManifestExtractsR8MappingID(t *testing.T) {
 	if err := os.WriteFile(mapping, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	metadata, _, err := buildManifest(mapping, "android_mapping", "io.tracera.android", "1.0.0", "10")
+	metadata, _, err := buildManifest(mapping, "proguard", "io.tracera.android", "1.0.0", "10")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,11 +270,11 @@ func TestManifestIsDeterministicBoundedAndUsesRelativePaths(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "symbols", "app.sym"), []byte("symbol-data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	first, sources, err := buildManifest(root, "android_native_symbols", "io.tracera.test", "1.0.0", "42")
+	first, sources, err := buildManifest(root, "elf", "io.tracera.test", "1.0.0", "42")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := buildManifest(root, "android_native_symbols", "io.tracera.test", "1.0.0", "42")
+	second, _, err := buildManifest(root, "elf", "io.tracera.test", "1.0.0", "42")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +311,7 @@ func TestUploadUsesSymbolsEndpointsAndSymbolKey(t *testing.T) {
 	if err := os.WriteFile(sourcePath, content, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	metadata, sources, err := buildManifest(sourcePath, "apple_dsym", "io.tracera.test", "1.0.0", "1")
+	metadata, sources, err := buildManifest(sourcePath, "dsym", "io.tracera.test", "1.0.0", "1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +408,7 @@ func TestManifestFindsSourcemapDebugIDBehindLargeSources(t *testing.T) {
 	if err := os.WriteFile(mapFile, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	metadata, _, err := buildManifest(directory, "browser_sourcemap", "io.tracera.web", "1.0.0", "1")
+	metadata, _, err := buildManifest(directory, "sourcemap_bundle", "io.tracera.web", "1.0.0", "1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +419,7 @@ func TestManifestFindsSourcemapDebugIDBehindLargeSources(t *testing.T) {
 	if err := os.WriteFile(mapFile, []byte(`{"version":3,"sources":["debugId"],"mappings":"AAAA"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := buildManifest(directory, "browser_sourcemap", "io.tracera.web", "1.0.0", "1"); err == nil || !strings.Contains(err.Error(), "debugId") {
+	if _, _, err := buildManifest(directory, "sourcemap_bundle", "io.tracera.web", "1.0.0", "1"); err == nil || !strings.Contains(err.Error(), "debugId") {
 		t.Fatalf("expected a missing debugId error, got %v", err)
 	}
 }

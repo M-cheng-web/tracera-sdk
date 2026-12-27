@@ -7,9 +7,8 @@ const PORTS: Readonly<Record<string, number>> = Object.freeze({
   angular: 7402,
   svelte: 7403,
   "electron-renderer": 7404,
-  uniapp: 7405,
-  "custom-plugin": 7406,
-  "custom-server": 7407,
+  "custom-plugin": 7405,
+  "custom-server": 7406,
 });
 
 const CLIENT_EXAMPLES = EXAMPLE_CATALOG.filter(
@@ -73,35 +72,24 @@ for (const entry of CLIENT_EXAMPLES) {
     await expect(report.locator("details").last()).not.toHaveAttribute("open", "");
     await report.locator("summary").last().click();
     await expect(report).toContainText('"name": "example_action"');
-    if (entry.id === "uniapp") {
-      await expect(page.getByText("当前运行时不支持 Browser 插件")).toBeVisible();
-      await expect(page.locator("[data-page-link='clicks']")).toHaveCount(0);
-      await expect(page.locator("[data-page-link='resources']")).toHaveCount(0);
-      await expect(page.locator("[data-page-link='exposure']")).toHaveCount(0);
-      await expect(page.locator("[data-action^='axios-']")).toHaveCount(0);
-      await expect(page.locator("[data-action^='xhr-']")).toHaveCount(0);
-      await expect(page.locator("[data-action^='fetch-']")).toHaveCount(0);
-      await expect(page.locator("[data-action^='uni-']")).not.toHaveCount(0);
-    } else {
-      const fixtureChecks = [
-        ["/tracera-example-fixtures/business-failure", 200, "application/json"],
-        ["/tracera-example-fixtures/asset-script", 200, "text/javascript"],
-        ["/tracera-example-fixtures/asset-style", 200, "text/css"],
-        ["/tracera-example-fixtures/asset-image", 200, "image/svg+xml"],
-        ["/tracera-example-fixtures/asset-failure", 404, "text/plain"],
-      ] as const;
-      for (const [path, status, contentType] of fixtureChecks) {
-        const response = await page.request.get(`${baseUrl}${path}`);
-        expect(response.status()).toBe(status);
-        expect(response.headers()["content-type"]).toContain(contentType);
-      }
-      await expect(page.locator("[data-plugin-state='page-spy']")).toHaveText(
-        "enabled",
-      );
-      await expect(
-        page.locator("[data-plugin-state='record-screen']"),
-      ).toHaveText("enabled");
+    const fixtureChecks = [
+      ["/tracera-example-fixtures/business-failure", 200, "application/json"],
+      ["/tracera-example-fixtures/asset-script", 200, "text/javascript"],
+      ["/tracera-example-fixtures/asset-style", 200, "text/css"],
+      ["/tracera-example-fixtures/asset-image", 200, "image/svg+xml"],
+      ["/tracera-example-fixtures/asset-failure", 404, "text/plain"],
+    ] as const;
+    for (const [path, status, contentType] of fixtureChecks) {
+      const response = await page.request.get(`${baseUrl}${path}`);
+      expect(response.status()).toBe(status);
+      expect(response.headers()["content-type"]).toContain(contentType);
     }
+    await expect(page.locator("[data-plugin-state='page-spy']")).toHaveText(
+      "enabled",
+    );
+    await expect(
+      page.locator("[data-plugin-state='record-screen']"),
+    ).toHaveText("enabled");
 
     await page.locator("[data-action='unmount']").click();
     await expect(page.locator("[data-status]")).toContainText("SDK 已卸载");

@@ -151,7 +151,7 @@ try {
   await execFile(cli, [
     "manifest",
     "--input", dsym,
-    "--type", "apple_dsym",
+    "--type", "dsym",
     "--application-id", applicationId,
     "--application-version", applicationVersion,
     "--build-number", buildNumber,

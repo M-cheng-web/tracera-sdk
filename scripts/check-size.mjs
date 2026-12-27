@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const budgets = [
   ["Browser IIFE", "packages/browser/dist/iife/index.global.js", 55 * 1024],
-  ["UniApp ESM", "packages/uniapp/dist/index.js", 40 * 1024],
+  ["WeChat MiniApp ESM", "packages/wechat-miniapp/dist/index.js", 40 * 1024],
 ];
 for (const [label, relative, maximum] of budgets) {
   const file = path.join(root, String(relative));

@@ -66,12 +66,23 @@ internal object NativeCrashIntegration {
         val evidence = sidecar?.takeIf { parsed.crashReportId == null || it.crashReportId == parsed.crashReportId }
         val knownImages = evidence?.binaryImages.orEmpty()
         val loadAddressById = knownImages.mapNotNull { img -> img.loadAddress?.let { img.imageId to it } }.toMap()
-        val frames = parsed.frames.map { frame ->
+        val frames = parsed.frames.mapNotNull { frame ->
+            val loadAddress = frame.imageId?.let { loadAddressById[it] }
+            // Single-coordinate rule:
+            // - When runtime loadAddress is known for this image, emit runtime PC paired with imageAddress.
+            // - When sidecar or lazy-loaded .so loadAddress is absent, preserve the ELF-relative canonicalAddress
+            //   computed by tracera_crash.cpp from /proc/self/maps so server symbolication still resolves accurately.
+            val address = if (loadAddress != null) {
+                if (frame.rawAddress != 0L) frame.rawAddress else frame.canonicalAddress
+            } else {
+                if (frame.canonicalAddress != 0L) frame.canonicalAddress else frame.rawAddress
+            }
+            if (address == 0L) return@mapNotNull null
             buildMap<String, Any?> {
-                put("instructionAddress", "0x${frame.instructionAddress.toULong().toString(16)}")
+                put("instructionAddress", "0x${address.toULong().toString(16)}")
                 frame.imageId?.let { id ->
                     put("imageId", id)
-                    loadAddressById[id]?.let { put("imageAddress", it) }
+                    if (loadAddress != null) put("imageAddress", loadAddress)
                 }
             }
         }
@@ -95,7 +106,11 @@ internal object NativeCrashIntegration {
         return occurredAt
     }
 
-    private data class ParsedFrame(val instructionAddress: Long, val imageId: String?)
+    private data class ParsedFrame(
+        val rawAddress: Long,
+        val canonicalAddress: Long,
+        val imageId: String?,
+    )
     private data class ParsedRecord(
         val signal: Int,
         val code: Int,
@@ -134,14 +149,12 @@ internal object NativeCrashIntegration {
             val count = frameCount.coerceIn(0, MAX_FRAMES)
             val frames = mutableListOf<ParsedFrame>()
             for (index in 0 until count) {
-                val addr = if (canonicalAddrs[index] != 0L) canonicalAddrs[index] else rawAddrs[index]
-                if (addr != 0L) {
-                    frames += ParsedFrame(addr, frameImageIds[index])
+                if (rawAddrs[index] != 0L || canonicalAddrs[index] != 0L) {
+                    frames += ParsedFrame(rawAddrs[index], canonicalAddrs[index], frameImageIds[index])
                 }
             }
-            if (frames.isEmpty()) {
-                val pc = if (canonicalProgramCounter != 0L) canonicalProgramCounter else programCounter
-                if (pc != 0L) frames += ParsedFrame(pc, mainImageId)
+            if (frames.isEmpty() && (programCounter != 0L || canonicalProgramCounter != 0L)) {
+                frames += ParsedFrame(programCounter, canonicalProgramCounter, mainImageId)
             }
             return ParsedRecord(signal, code, faultAddress, programCounter, occurredAt, reportId, frames)
         }

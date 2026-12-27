@@ -14,10 +14,6 @@ const DELIVERED_PATHS = {
   "@tracera/browser/plugin": source("browser/src/plugin.ts"),
   "@tracera/browser/page-spy": source("plugin-page-spy/src/index.ts"),
   "@tracera/browser/record-screen": source("plugin-record-screen/src/index.ts"),
-  "@tracera/uniapp": source("uniapp/src/index.ts"),
-  "@tracera/uniapp/browser": source("browser/src/index.ts"),
-  "@tracera/uniapp/page-spy": source("plugin-page-spy/src/index.ts"),
-  "@tracera/uniapp/record-screen": source("plugin-record-screen/src/index.ts"),
   "@tracera/wechat-miniapp": source("wechat-miniapp/src/index.ts"),
   "@tracera/protocol": source("protocol/src/index.ts"),
 };
@@ -269,7 +265,7 @@ describe("published integration examples", () => {
       // 1. Auto-detect sibling binary when TRACERA_ARTIFACTS_CLI is omitted
       execFileSync("sh", [scriptPath], { env: baseEnv, stdio: "pipe" });
       const autoLog = readFileSync(logFile, "utf8");
-      expect(autoLog).toContain("BUNDLED:manifest --type apple_dsym");
+      expect(autoLog).toContain("BUNDLED:manifest --type dsym");
       expect(autoLog).toContain("BUNDLED:upload --manifest");
 
       // 2. Explicit TRACERA_ARTIFACTS_CLI still overrides bundled sibling
@@ -284,7 +280,7 @@ describe("published integration examples", () => {
         stdio: "pipe",
       });
       const fullLog = readFileSync(logFile, "utf8");
-      expect(fullLog).toContain("OVERRIDE:manifest --type apple_dsym");
+      expect(fullLog).toContain("OVERRIDE:manifest --type dsym");
       expect(fullLog).toContain("OVERRIDE:upload --manifest");
     } finally {
       rmSync(tmp, { recursive: true, force: true });

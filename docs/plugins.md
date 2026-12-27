@@ -36,7 +36,7 @@ Setup 是同步的。SDK 校验名称、API 版本与重复安装；Setup 失败
 
 ## PageSpy
 
-> 插件已包含在 `@tracera/browser` 交付包中，无需另外安装，从子路径导入即可。UniApp H5 使用 `@tracera/uniapp/page-spy` 与 `@tracera/uniapp/record-screen`。
+> 插件已包含在 `@tracera/browser` 交付包中，无需另外安装，从子路径导入即可（UniApp H5 / Taro H5 同样直接使用 `@tracera/browser` 及其子路径插件）。
 
 ```ts
 import { pageSpyPlugin } from "@tracera/browser/page-spy";

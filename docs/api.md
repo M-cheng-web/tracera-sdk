@@ -221,7 +221,7 @@ const client = createTracera({
 });
 ```
 
-Hook 限时 1 秒、最大并发 20 个，并且最多从 JSON、Problem JSON 或 Text Response 读取 64 KiB。`getResponseHeader(name)` 只暴露运行时真实可读的 Header。SDK 默认映射 `x-request-id`，并从有效 `traceparent` 提取 W3C Trace ID；Custom Server 可以返回 `requestId`/`traceId` 覆盖它们，或返回 `null` 删除。SDK 绝不向宿主请求注入 Trace Header。Browser 与 UniApp 共享同一个结果规范化器：Message 截断为 300 字符；Correlation ID 超过 300 字符会被拒绝；Control Character 无效。失败、超时或无效结果会回退到默认分类器，产生有界诊断但不丢弃 HTTP 事实。Response Body 绝不会自动上报。
+Hook 限时 1 秒、最大并发 20 个，并且最多从 JSON、Problem JSON 或 Text Response 读取 64 KiB。`getResponseHeader(name)` 只暴露运行时真实可读的 Header。SDK 默认映射 `x-request-id`，并从有效 `traceparent` 提取 W3C Trace ID；Custom Server 可以返回 `requestId`/`traceId` 覆盖它们，或返回 `null` 删除。SDK 绝不向宿主请求注入 Trace Header。Browser 与微信小程序/小游戏共享同一个结果规范化器：Message 截断为 300 字符；Correlation ID 超过 300 字符会被拒绝；Control Character 无效。失败、超时或无效结果会回退到默认分类器，产生有界诊断但不丢弃 HTTP 事实。Response Body 绝不会自动上报。
 
 ```ts
 hooks: {
@@ -297,7 +297,7 @@ resolveRequestHeaders({ defaultHeaders }) {
 }
 ```
 
-该 Hook 看不到也不能改变宿主 `fetch`、XHR 或 `uni.request` Header，也不适用于 PageSpy WebSocket 或 Beacon。
+该 Hook 看不到也不能改变宿主 `fetch`、XHR 或 `wx.request` Header，也不适用于 PageSpy WebSocket 或 Beacon。
 
 ## 页面退出 Beacon Hook
 
@@ -313,11 +313,11 @@ hooks: {
 
 ## Session 作用域与多标签页隔离
 
-所有应用 SDK 默认按 `serverUrl` 确定 Session Scope，绝不使用轮换认证 Token；同源部署多个应用时通过稳定的 `session.scope` 显式隔离。Browser 使用 `sessionStorage` 并为每个标签页绑定独立内存 `tabInstanceId`，结合 `BroadcastChannel` 自动检测克隆标签页冲突与同源登出/切号，避免多标签页共用 `sessionId` 串号；UniApp/微信小程序与小游戏使用平台同步存储，Apple/Android 使用应用私有存储。默认空闲超时为 30 分钟，可配置范围为 1 分钟至 24 小时，绝对生命周期固定为 12 小时。SDK 在下一次采集或应用重新进入前台时自动判断并轮换，与 SPA 导航一同原子提交 `(url, route, pageIdentity)` 快照，业务代码一般无需手动调用 `resetSession()`；用户登出请使用 `clearUser()`。
+所有应用 SDK 默认按 `serverUrl` 确定 Session Scope，绝不使用轮换认证 Token；同源部署多个应用时通过稳定的 `session.scope` 显式隔离。Browser 使用 `sessionStorage` 并为每个标签页绑定独立内存 `tabInstanceId`，结合 `BroadcastChannel` 自动检测克隆标签页冲突与同源登出/切号，避免多标签页共用 `sessionId` 串号；微信小程序与小游戏使用平台同步存储，Apple/Android 使用应用私有存储。默认空闲超时为 30 分钟，可配置范围为 1 分钟至 24 小时，绝对生命周期固定为 12 小时。SDK 在下一次采集或应用重新进入前台时自动判断并轮换，与 SPA 导航一同原子提交 `(url, route, pageIdentity)` 快照，业务代码一般无需手动调用 `resetSession()`；用户登出请使用 `clearUser()`。
 
 ## 错误规范化
 
-`reportError` 保留真实 `Error` Name/Message/Stack，以及最多三项、扁平且 Cycle-safe 的 Cause Chain。非 Error 值经过有界安全序列化，标记为 `NonErrorThrown`，不会伪造 SDK Stack。真实 Stack 暴露有效应用 Frame 时，JS 错误（`error/javascript`、`error/unhandled_rejection`、`error/handled`）还会提取并附带原子 Source Location（脱敏 `sourceUrl`、从 1 开始的 `line` 与非负 `column`）、`bundlePath`、`frames` 以及来自构建插件注入映射表（`globalThis.__TRACERA_DEBUG_IDS__` / `globalThis._debugIds`）的 `debugId`；不可用位置直接省略，不写成零。UniApp 与微信小程序/小游戏使用同一错误协议，但不伪造 Browser URL。
+`reportError` 保留真实 `Error` Name/Message/Stack，以及最多三项、扁平且 Cycle-safe 的 Cause Chain。非 Error 值经过有界安全序列化，标记为 `NonErrorThrown`，不会伪造 SDK Stack。真实 Stack 暴露有效应用 Frame 时，JS 错误（`error/javascript`、`error/unhandled_rejection`、`error/handled`）还会提取并附带原子 Source Location（脱敏 `sourceUrl`、从 1 开始的 `line` 与非负 `column`）、`bundlePath`、`frames` 以及来自构建插件注入映射表（`globalThis.__TRACERA_DEBUG_IDS__` / `globalThis._debugIds`）的 `debugId`；不可用位置直接省略，不写成零。微信小程序与小游戏使用同一错误协议，但不伪造 Browser URL。
 
 ```ts
 client.reportError({ code: "PAYMENT_REJECTED", retryable: false });
@@ -340,20 +340,20 @@ stop();
 
 ## 发送边界
 
-普通 Collect 执行带有界超时的 `fetch` 或 `uni.request` 尝试。支持原生 `CompressionStream("gzip")` 的 Browser / 原生端在常驻非卸载路径且载荷达到体积阈值（>= 2 KiB）时自动启用 `Content-Encoding: gzip` 压缩上报；卸载路径（`keepalive` / `sendBeacon`）及微信小程序 / UniApp 保持明文 JSON，避免阻塞页面卸载。服务端返回 `429` 或 `503` 时的处理因端而异，见[发送与重试](./operations.md#发送与重试)。Browser `fetch` 观测做到零副作用：仅在配置了 `checkRequest`、非流式响应且内容长度 <= 64 KiB 时安全克隆读取并在结束时取消未消费流，不替换或修改宿主原始 `Response` 对象、不吞掉 `AbortError` 或拒绝异常、不制造多余的 `unhandledrejection`。页面隐藏（`visibilitychange` -> `hidden`）触发的 `keepalive` Flush 与 `pagehide` Beacon 均严格限制在 `<= 48 KiB` 预算内（Beacon 上限 32 KiB），防止浏览器 64 KiB keepalive 上限丢弃批次。
+普通 Collect 执行带有界超时的 `fetch` 或 `wx.request` 尝试。支持原生 `CompressionStream("gzip")` 的 Browser / 原生端在常驻非卸载路径且载荷达到体积阈值（>= 2 KiB）时自动启用 `Content-Encoding: gzip` 压缩上报；卸载路径（`keepalive` / `sendBeacon`）及微信小程序/小游戏保持明文 JSON，避免阻塞页面卸载。服务端返回 `429` 或 `503` 时的处理因端而异，见[发送与重试](./operations.md#发送与重试)。Browser `fetch` 观测做到零副作用：仅在配置了 `checkRequest`、非流式响应且内容长度 <= 64 KiB 时安全克隆读取并在结束时取消未消费流，不替换或修改宿主原始 `Response` 对象、不吞掉 `AbortError` 或拒绝异常、不制造多余的 `unhandledrejection`。页面隐藏（`visibilitychange` -> `hidden`）触发的 `keepalive` Flush 与 `pagehide` Beacon 均严格限制在 `<= 48 KiB` 预算内（Beacon 上限 32 KiB），防止浏览器 64 KiB keepalive 上限丢弃批次。
 
 Browser Core 最多读取 64 KiB 控制响应，只接收严格、未过期且 Revision 不倒退的 `result.collectionPolicy`、已订阅插件的 `result.pluginControls`，以及可选的四态 `result.deliveryReceipt`（`acceptedEventIds`、`duplicateEventIds`、`skippedUnsupportedEventIds`、`rejectedInvalidEventIds`：终态 ID 绝不重试，仅在 64 KiB 回执截断时对未回执 ID 进行有界重排）。已订阅 Control 无效时会停止该插件能力，而不是保留旧状态。格式错误的响应绝不会改变已经完成的发送尝试，也不会逃逸到宿主应用。不存在独立策略 Route、轮询 Loop 或后台刷新 Timer。
 
 ## 连通性探针与只读请求封装
 
 - **只读校验探针 `POST {serverUrl}/collect-verify`**：使用与 Collect 相同的 `x-tracera-access-key` 和 V2 Payload 验证接入配置，返回 `{ ok, authOk, licenseState, protocolErrors, capabilityIssues }`，零写库、零配额、零拒收缓存污染。
-- **小程序 / UniApp 只读宿主 `wrapRequest`**：在 `@tracera/wechat-miniapp` 与 `@tracera/uniapp` 中，当宿主冻结 `wx.request` 或 `uni.request` 时，`client.getStatus().requestInstrumentation` 为 `"readonly_host"` 并上报 `"READONLY_HOST"` 诊断；业务方可使用 `client.wrapRequest(fn)` 或顶层 `wrapRequest(client, fn)` 显式包装业务请求函数。
+- **小程序只读宿主 `wrapRequest`**：在 `@tracera/wechat-miniapp` 中，当宿主冻结 `wx.request` 时，`client.getStatus().requestInstrumentation` 为 `"readonly_host"` 并上报 `"READONLY_HOST"` 诊断；业务方可使用 `client.wrapRequest(fn)` 或顶层 `wrapRequest(client, fn)` 显式包装业务请求函数。
 - **统一开发与 CI CLI（`tools/tracera-cli.mjs`）**：收口 Web/小程序 Source Map 上传（`symbols upload`）、CI 发版对比门禁（`release-check`，基于 `TRACERA_PAT` 调用只读 CI 对比接口）、接入探针（`verify`）与 MCP 配置初始化（`mcp init`，支持生成 Claude/Cursor/Codex 配置并安装 Skills）。原生 iOS dSYM / Android ELF / ProGuard 大符号归档（最高 200 MiB 流式上传）继续使用专用 Go 二进制 `tracera-artifacts`，完整分工对比见[原生可靠性与调试制品](./native.md)。
 - **Source Map 注入与符号上传（`tools/tracera-sourcemaps.mjs`）**：提供零依赖的 Vite / Rollup / Webpack / esbuild 插件，在 chunk 哈希与 SRI 计算前成对注入 `debugId` 并输出 `tracera-debug-id-manifest.json`，再由 CLI 凭 `TRACERA_SYMBOL_KEY`（`sym_...`）上传并在收到不可变回执后剥离公开 `.map`。
 
 ## 页面标识与名称
 
-Browser、UniApp 和基于小程序页面生命周期的 SDK 支持这个回调，也支持在 `reportPageView` 时就地传入页面名称；原生 Apple 与 Android 宿主可通过 `screenView(route, name: ...)`（iOS）或 `screenView(route, name)`（Android）同时提供稳定屏幕标识与可选显示名称（写入 `pageIdentity`）。在 `hooks.resolvePageIdentity({ route, pageUrl })` 中从业务路由表返回 `{ key, name? }` 或 `undefined`。SDK 在页面开始时调用并冻结结果。同一页面的浏览、结束及关联错误或请求共用这次声明。匹配失败或回调异常时仍上报原有页面事实。
+Browser 和基于小程序页面生命周期的 SDK 支持这个回调，也支持在 `reportPageView` 时就地传入页面名称；原生 Apple 与 Android 宿主可通过 `screenView(route, name: ...)`（iOS）或 `screenView(route, name)`（Android）同时提供稳定屏幕标识与可选显示名称（写入 `pageIdentity`）。在 `hooks.resolvePageIdentity({ route, pageUrl })` 中从业务路由表返回 `{ key, name? }` 或 `undefined`。SDK 在页面开始时调用并冻结结果。同一页面的浏览、结束及关联错误或请求共用这次声明。匹配失败或回调异常时仍上报原有页面事实。
 
 例如，业务负责人确认订单详情按动态段合并，帮助文档目录中的文章按栏目合并。已有路由元数据时直接读取业务路由的匹配结果。以下是使用普通浏览器路径的等价配置，具体名称由接入项目确认。
 

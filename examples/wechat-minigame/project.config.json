@@ -1,0 +1,11 @@
+{
+  "appid": "touristappid",
+  "compileType": "game",
+  "miniprogramRoot": "dist/",
+  "projectname": "tracera-wechat-minigame-example",
+  "setting": {
+    "es6": true,
+    "minified": true,
+    "urlCheck": false
+  }
+}

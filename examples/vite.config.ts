@@ -10,7 +10,6 @@ const examplePorts: Readonly<Record<string, number>> = Object.freeze({
   angular: 7306,
   svelte: 7307,
   "electron-renderer": 7308,
-  uniapp: 7309,
   "custom-plugin": 7310,
   "custom-server": 7311,
 });
@@ -29,7 +28,6 @@ export default defineConfig({
       { find: "@tracera/browser", replacement: workspaceFile("packages/browser/src/index.ts") },
       { find: "@tracera/internal-core", replacement: workspaceFile("packages/internal-core/src/index.ts") },
       { find: "@tracera/protocol", replacement: workspaceFile("packages/protocol/src/index.ts") },
-      { find: "@tracera/uniapp", replacement: workspaceFile("packages/uniapp/src/index.ts") },
       { find: "@tracera/plugin-page-spy", replacement: workspaceFile("packages/plugin-page-spy/src/index.ts") },
       { find: "@tracera/plugin-record-screen", replacement: workspaceFile("packages/plugin-record-screen/src/index.ts") },
     ],

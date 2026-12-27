@@ -228,7 +228,7 @@
       "properties": {
         "schemaVersion": { "const": 2 },
         "artifactId": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "artifactType": { "enum": ["record_screen", "apple_dsym", "android_mapping", "android_native_symbols", "browser_sourcemap"] },
+        "artifactType": { "enum": ["record_screen", "dsym", "proguard", "elf", "sourcemap_bundle"] },
         "sessionId": { "type": "string", "minLength": 1, "maxLength": 120 },
         "debugArtifactId": { "type": "string", "minLength": 1, "maxLength": 120 },
         "applicationId": { "type": "string", "minLength": 1, "maxLength": 200 },

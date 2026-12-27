@@ -1564,15 +1564,28 @@ public final class TraceraClient: @unchecked Sendable {
                         withUnsafePointer(to: &record.frame_image_ids) { idsPtr in
                             idsPtr.withMemoryRebound(to: CChar.self, capacity: Int(TRACERA_CRASH_MAX_FRAMES) * 40) { idsBase in
                                 for index in 0 ..< frameCount {
-                                    let address = canonicalAddrs[index] != 0 ? canonicalAddrs[index] : rawAddrs[index]
+                                    let frameImageId = String(cString: idsBase.advanced(by: index * 40))
+                                    let loadAddr = !frameImageId.isEmpty ? imageAddressById[frameImageId] : nil
+                                    // Single-coordinate rule:
+                                    // - When runtime binaryImages[].loadAddress is known for this image, emit
+                                    //   runtime PC (rawAddrs) paired with imageAddress so symbolizer computes
+                                    //   `rawPC - loadAddress` cleanly across any ASLR slide and binary size.
+                                    // - When sidecar/loadAddress is absent (e.g. cold-start crash before async
+                                    //   sidecar write or lazy dylib), emit unslid canonicalAddrs without
+                                    //   imageAddress so Mach-O symbolication still resolves accurately.
+                                    let address: UInt64
+                                    if loadAddr != nil {
+                                        address = rawAddrs[index] != 0 ? rawAddrs[index] : canonicalAddrs[index]
+                                    } else {
+                                        address = canonicalAddrs[index] != 0 ? canonicalAddrs[index] : rawAddrs[index]
+                                    }
                                     guard address != 0 else { continue }
                                     var frame: [String: TraceraJSONValue] = [
                                         "instructionAddress": .string("0x\(String(address, radix: 16))"),
                                     ]
-                                    let frameImageId = String(cString: idsBase.advanced(by: index * 40))
                                     if !frameImageId.isEmpty {
                                         frame["imageId"] = .string(frameImageId)
-                                        if let loadAddr = imageAddressById[frameImageId] {
+                                        if let loadAddr {
                                             frame["imageAddress"] = .string(loadAddr)
                                         }
                                     }
@@ -1585,14 +1598,20 @@ public final class TraceraClient: @unchecked Sendable {
             }
         }
         if frames.isEmpty {
-            let pc = record.canonical_program_counter != 0 ? record.canonical_program_counter : record.program_counter
+            let loadAddr = !imageId.isEmpty ? imageAddressById[imageId] : nil
+            let pc: UInt64
+            if loadAddr != nil {
+                pc = record.program_counter != 0 ? record.program_counter : record.canonical_program_counter
+            } else {
+                pc = record.canonical_program_counter != 0 ? record.canonical_program_counter : record.program_counter
+            }
             if pc != 0 {
                 var frame: [String: TraceraJSONValue] = [
                     "instructionAddress": .string("0x\(String(pc, radix: 16))"),
                 ]
                 if !imageId.isEmpty {
                     frame["imageId"] = .string(imageId)
-                    if let loadAddr = imageAddressById[imageId] {
+                    if let loadAddr {
                         frame["imageAddress"] = .string(loadAddr)
                     }
                 }
@@ -1652,15 +1671,28 @@ public final class TraceraClient: @unchecked Sendable {
                         withUnsafePointer(to: &record.frame_image_ids) { idsPtr in
                             idsPtr.withMemoryRebound(to: CChar.self, capacity: Int(TRACERA_CRASH_MAX_FRAMES) * 40) { idsBase in
                                 for index in 0 ..< frameCount {
-                                    let address = canonicalAddrs[index] != 0 ? canonicalAddrs[index] : rawAddrs[index]
+                                    let frameImageId = String(cString: idsBase.advanced(by: index * 40))
+                                    let loadAddr = !frameImageId.isEmpty ? imageAddressById[frameImageId] : nil
+                                    // Single-coordinate rule:
+                                    // - When runtime binaryImages[].loadAddress is known for this image, emit
+                                    //   runtime PC (rawAddrs) paired with imageAddress so symbolizer computes
+                                    //   `rawPC - loadAddress` cleanly across any ASLR slide and binary size.
+                                    // - When sidecar/loadAddress is absent (e.g. cold-start crash before async
+                                    //   sidecar write or lazy dylib), emit unslid canonicalAddrs without
+                                    //   imageAddress so Mach-O symbolication still resolves accurately.
+                                    let address: UInt64
+                                    if loadAddr != nil {
+                                        address = rawAddrs[index] != 0 ? rawAddrs[index] : canonicalAddrs[index]
+                                    } else {
+                                        address = canonicalAddrs[index] != 0 ? canonicalAddrs[index] : rawAddrs[index]
+                                    }
                                     guard address != 0 else { continue }
                                     var frame: [String: TraceraJSONValue] = [
                                         "instructionAddress": .string("0x\(String(address, radix: 16))"),
                                     ]
-                                    let frameImageId = String(cString: idsBase.advanced(by: index * 40))
                                     if !frameImageId.isEmpty {
                                         frame["imageId"] = .string(frameImageId)
-                                        if let loadAddr = imageAddressById[frameImageId] {
+                                        if let loadAddr {
                                             frame["imageAddress"] = .string(loadAddr)
                                         }
                                     }
@@ -1673,14 +1705,20 @@ public final class TraceraClient: @unchecked Sendable {
             }
         }
         if frames.isEmpty {
-            let pc = record.canonical_program_counter != 0 ? record.canonical_program_counter : record.program_counter
+            let loadAddr = !imageId.isEmpty ? imageAddressById[imageId] : nil
+            let pc: UInt64
+            if loadAddr != nil {
+                pc = record.program_counter != 0 ? record.program_counter : record.canonical_program_counter
+            } else {
+                pc = record.canonical_program_counter != 0 ? record.canonical_program_counter : record.program_counter
+            }
             if pc != 0 {
                 var frame: [String: TraceraJSONValue] = [
                     "instructionAddress": .string("0x\(String(pc, radix: 16))"),
                 ]
                 if !imageId.isEmpty {
                     frame["imageId"] = .string(imageId)
-                    if let loadAddr = imageAddressById[imageId] {
+                    if let loadAddr {
                         frame["imageAddress"] = .string(loadAddr)
                     }
                 }

@@ -1,6 +1,6 @@
 # 本地示例
 
-这些示例用于把当前仓库源码直接接入本地 Tracera，不依赖已发布 npm 包。每个示例都是独立可运行工程，拥有独立入口与端口，不经过统一示例中心、iframe 或共享路由。Next.js、Angular、Svelte、Electron Renderer、UniApp 与微信小程序示例实际运行对应框架；共享代码只提供同一套 SDK 验证场景，不替代宿主生命周期。
+这些示例用于把当前仓库源码直接接入本地 Tracera，不依赖已发布 npm 包。每个示例都是独立可运行工程，拥有独立入口与端口，不经过统一示例中心、iframe 或共享路由。Next.js、Angular、Svelte、Electron Renderer 与微信小程序示例实际运行对应框架；共享代码只提供同一套 SDK 验证场景，不替代宿主生命周期。
 
 ## 启动
 
@@ -30,7 +30,6 @@ pnpm --filter @tracera/example-vanilla dev
 - Angular：`http://127.0.0.1:7306`
 - Svelte：`http://127.0.0.1:7307`
 - Electron Renderer：`http://127.0.0.1:7308`
-- UniApp H5：`http://127.0.0.1:7309`
 - Custom Plugin：`http://127.0.0.1:7310`
 - Custom Server：`http://127.0.0.1:7311`
 - 微信小程序（构建型示例，无 HTTP 端口）：`examples/wechat-miniapp`
@@ -52,7 +51,6 @@ pnpm --filter @tracera/example-vanilla dev
 | Angular | `web` | `pk_SdkExampleAngular` |
 | Svelte | `web` | `pk_SdkExampleSvelte` |
 | Electron Renderer | `web` | `pk_SdkExampleElectron` |
-| UniApp H5 | `web`（`framework: "uniapp"`） | `pk_SdkExampleUniApp` |
 | Custom Plugin | `web` | `pk_SdkExamplePlugin` |
 | 微信小程序（`examples/wechat-miniapp`） | `wechat_miniapp` | 在示例配置中填入对应小程序应用密钥 |
 
@@ -150,13 +148,13 @@ console.table(client.getDiagnostics().entries);
 stop();
 ```
 
-这些配方只改变 SDK 自己的数据面请求，不会修改宿主应用的 `fetch`、XHR 或 `uni.request`。普通 Collect 不持久化，重试规则见[发送与重试](./operations.md#发送与重试)。
+这些配方只改变 SDK 自己的数据面请求，不会修改宿主应用的 `fetch`、XHR 或 `wx.request`。普通 Collect 不持久化，重试规则见[发送与重试](./operations.md#发送与重试)。
 
 ## 验证顺序
 
 1. 打开对应的独立示例地址，确认页面显示的地址和密钥。页面加载后会立即挂载 SDK；重复挂载被阻止，也可先卸载、修改配置后再挂载。
 2. 在 Admin 创建与当前示例匹配的应用。创建前已经发生的上报可以失败，示例不会判断、缓存或重试；创建后继续触发新事件即可。先创建应用再打开示例也同样有效。
-3. 使用自定义事件、性能指标、路由、HTTP、错误、用户标签和 Session 按钮产生事实。页面顶部 message 只反馈本地操作是否执行；右侧上报卡片继续展示最终 Collect 结构。所有 Browser 示例采用完整集成模式，初始化后会显式 `use()` PageSpy 与录屏，并展示 `loading / enabled / failed / disabled` 本地插件状态；按钮用于停用和重新启用。UniApp 只展示主动错误、页面、Session 与 `uni.request` 等真实能力，不伪装 Browser DOM、资源、曝光、PageSpy 或录屏能力。
+3. 使用自定义事件、性能指标、路由、HTTP、错误、用户标签和 Session 按钮产生事实。页面顶部 message 只反馈本地操作是否执行；右侧上报卡片继续展示最终 Collect 结构。所有 Browser 示例采用完整集成模式，初始化后会显式 `use()` PageSpy 与录屏，并展示 `loading / enabled / failed / disabled` 本地插件状态；按钮用于停用和重新启用。
 4. 页面左侧是业务测试区，右侧 30% 是实时上报区；两侧在视口内各自滚动，不产生页面级双滚动条。右侧只订阅公开的 `REPORT` 通知，每次普通 Collect 发送尝试生成一张独立卡片，展示公共数据与默认折叠的事件明细。事件中文名来自 SDK 公开映射，不在示例内重复维护。最多保留最近 20 张卡片。
 5. 点击 `flush` 只提前触发一次客户端发送尝试。示例的正确 Script、Stylesheet 与网络图片都来自本地确定性端点；错误资源固定返回 404，不依赖公共 CDN 或第三方媒体服务。
 6. 回到 Admin 检查事件、请求、错误、性能、Session、PageSpy 和录屏菜单中的服务端权威结果。

@@ -1224,4 +1224,80 @@ describe("WeChat host boundaries", () => {
       ),
     ).toBe(true);
   });
+
+  it("pauses subsequent flushes until Retry-After expires on HTTP 429 or 503", async () => {
+    const collectCalls: number[] = [];
+    let statusToReturn = 429;
+    let retryAfterHeader = "60";
+    const api: WeChatMiniAppApi = {
+      request(options) {
+        const req = options as RequestOptions;
+        if (String(req.url).endsWith("/api/collect")) {
+          collectCalls.push(Date.now());
+          queueMicrotask(() =>
+            req.success?.({
+              statusCode: statusToReturn,
+              header: { "Retry-After": retryAfterHeader },
+              data: { success: false, code: "RATE_LIMITED" },
+            }),
+          );
+        }
+        return { abort: vi.fn() };
+      },
+    };
+    const client = createTraceraWeChatMiniApp({
+      wx: api,
+      serverUrl: "https://tracera.example.com/api",
+      accessKey: "pk_retry_after",
+      batch: { flushIntervalMs: 60_000 },
+    });
+    try {
+      client.track("first_event");
+      await client.flush();
+      expect(collectCalls).toHaveLength(1);
+
+      // While paused by Retry-After: 60, a second flush must NOT hit network.
+      client.track("second_event_while_paused");
+      await client.flush();
+      expect(collectCalls).toHaveLength(1);
+    } finally {
+      await client.destroy();
+    }
+
+    // Separate client verifying HTTP 503 with Retry-After: 0 does not block.
+    statusToReturn = 503;
+    retryAfterHeader = "0";
+    const secondCalls: number[] = [];
+    const api503: WeChatMiniAppApi = {
+      request(options) {
+        const req = options as RequestOptions;
+        if (String(req.url).endsWith("/api/collect")) {
+          secondCalls.push(Date.now());
+          queueMicrotask(() =>
+            req.success?.({
+              statusCode: statusToReturn,
+              header: { "retry-after": retryAfterHeader },
+              data: { success: false, code: "SERVICE_UNAVAILABLE" },
+            }),
+          );
+        }
+        return { abort: vi.fn() };
+      },
+    };
+    const client503 = createTraceraWeChatMiniGame({
+      wx: api503,
+      serverUrl: "https://tracera.example.com/api",
+      accessKey: "pk_retry_503",
+      batch: { flushIntervalMs: 60_000 },
+    });
+    try {
+      client503.track("game_evt_1");
+      await client503.flush();
+      client503.track("game_evt_2");
+      await client503.flush();
+      expect(secondCalls).toHaveLength(2);
+    } finally {
+      await client503.destroy();
+    }
+  });
 });

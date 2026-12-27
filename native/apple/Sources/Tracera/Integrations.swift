@@ -278,7 +278,9 @@ public final class TraceraHangMonitor: @unchecked Sendable {
                         withUnsafePointer(to: &rawStack.frame_image_ids) { idsPtr in
                             idsPtr.withMemoryRebound(to: CChar.self, capacity: Int(TRACERA_CRASH_MAX_FRAMES) * 40) { idsBase in
                                 for index in 0 ..< count {
-                                    let address = canonAddrs[index] != 0 ? canonAddrs[index] : rawAddrs[index]
+                                    // Pair runtime PC (rawAddrs) with initialBinaryImages[].loadAddress
+                                    // so hang stacks match ASLR-slid image load addresses without double-subtraction.
+                                    let address = rawAddrs[index] != 0 ? rawAddrs[index] : canonAddrs[index]
                                     guard address != 0 else { continue }
                                     let hex = "0x\(String(address, radix: 16))"
                                     var frame: [String: TraceraJSONValue] = ["instructionAddress": .string(hex)]

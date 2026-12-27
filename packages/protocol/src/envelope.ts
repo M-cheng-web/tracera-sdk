@@ -61,12 +61,6 @@ const CAPABILITY_RUNTIME_PLATFORMS: Readonly<
   Record<TraceraEventCapabilityProfile, readonly RuntimePlatform[]>
 > = Object.freeze({
   [TRACERA_EVENT_CAPABILITY_PROFILE.BROWSER]: ["web"] as const,
-  [TRACERA_EVENT_CAPABILITY_PROFILE.UNIAPP]: [
-    "web",
-    "ios",
-    "android",
-    "wechat_miniapp",
-  ] as const,
   [TRACERA_EVENT_CAPABILITY_PROFILE.WECHAT_MINIAPP]: [
     "wechat_miniapp",
   ] as const,

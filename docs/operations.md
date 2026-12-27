@@ -40,7 +40,7 @@
 - Collect：在调用方有界 Flush 预算内发送，Transport 超时 5 秒，见[发送与重试](#发送与重试)。
 - Recorder 保留的规范 Replay Data：默认 **1.5 MiB** UTF-8（可配置 128 KiB 至 4 MiB），每 25 秒或每 1,000 个录制事件重拍一次全量快照；完整 Artifact Upload Body（Gzip 压缩后）：默认 512 KiB（可配置 128 KiB 至 4 MiB）。JavaScript Engine 对象开销不属于该字节契约。
 
-Browser IIFE gzip 预算为 55 KiB，UniApp Core 为 40 KiB。官方插件依赖采用动态导入，不进入 Browser Core。
+Browser IIFE gzip 预算为 55 KiB，WeChat MiniApp ESM 为 40 KiB。官方插件依赖采用动态导入，不进入 Browser Core。
 
 ## 发送与重试
 
@@ -48,10 +48,10 @@ Browser IIFE gzip 预算为 55 KiB，UniApp Core 为 40 KiB。官方插件依赖
 | --- | --- | --- | --- |
 | Browser、H5、Electron Renderer | ≥ 2 KiB 且运行时支持 `CompressionStream` 时使用 gzip | 仅 `429` 与 `503`，最多再试两次，间隔从 250 毫秒起、不超过 2 秒；`Retry-After` 更长时丢弃该批，并暂停发送到该时刻 | 不保留该批事件 |
 | Browser 页面隐藏 `keepalive` 与退出 Beacon | 无 | 不重试 | 不保留 |
-| 微信小程序、小游戏、UniApp | 无 | 不重试，也不处理 `Retry-After` | 不保留该批事件 |
+| 微信小程序、小游戏 | 无 | 不重试失败批；遇到 `429` 与 `503` 时尊重 `Retry-After` 暂停后续调度发送 | 不保留该批事件 |
 | iOS、Android 原生 | ≥ 2 KiB 时使用 gzip | 写入磁盘 Outbox 持久重试，不早于 `Retry-After`，规则见[持久发送](./native.md#持久发送) | 保留至送达、过期或被判定无效 |
 
-服务端回执因 64 KiB 上限被截断时，Browser、小程序与 UniApp 会把未出现在回执中的事件重新入队，次数有上限。
+服务端回执因 64 KiB 上限被截断时，Browser 与微信小程序/小游戏会把未出现在回执中的事件重新入队，次数有上限。
 
 ## 故障排查
 
@@ -59,13 +59,13 @@ Browser IIFE gzip 预算为 55 KiB，UniApp Core 为 40 KiB。官方插件依赖
 
 **事件已在本地接受，但服务端不存在** —— 本地 `accepted` 只表示已入队。请先用 `POST {serverUrl}/collect-verify` 做零污染探针检查认证、License、协议与能力矩阵，再从浏览器 Network Panel 与服务端日志检查 Origin、Access Key、Schema、Quota、License 或依赖拒绝。
 
-**微信小程序 / UniApp 出现 `READONLY_HOST` 诊断** —— 宿主运行时将 `wx.request` 或 `uni.request` 定义为只读或不可配置属性，SDK 已安全降级并保持自身上报正常。请将业务请求入口改为 `client.wrapRequest(wx.request)`（或 `wrapRequest(client, uni.request)`）显式观测。
+**微信小程序/小游戏出现 `READONLY_HOST` 诊断** —— 宿主运行时将 `wx.request` 定义为只读或不可配置属性，SDK 已安全降级并保持自身上报正常。请将业务请求入口改为 `client.wrapRequest(wx.request)`（或 `wrapRequest(client, wx.request)`）显式观测。
 
 **明文 HTTP 内网环境使用录屏插件** —— `crypto.subtle` 在非安全上下文不可用时，SDK 会自动使用内置纯 JS SHA-256 计算内容摘要，不会抛出异常；仍建议生产环境启用 HTTPS。
 
 **请求到达网络前被取消** —— 在 `getDiagnostics()` 中检查 `REQUEST_HEADERS_HOOK_FAILED` 或 `BEFORE_BEACON_FAILED`。认证 Hook 无效或抛错时，本次尝试按失败关闭，绝不会恢复默认凭据。
 
-**请求失败后没有重试** —— Browser 只对 `429` 与 `503` 做有限重试，小程序与 UniApp 不重试，见[发送与重试](#发送与重试)。这些端不保证完整性，也不保留失败批次。
+**请求失败后没有重试** —— Browser 只对 `429` 与 `503` 做有限重试，微信小程序/小游戏不重试失败批（但遇 `429`/`503` 会尊重 `Retry-After` 退避暂停），见[发送与重试](#发送与重试)。这些端不保证完整性，也不保留失败批次。
 
 **没有 PageSpy 入口** —— 安装并 `use` 插件，确认一次成功的普通 Collect 携带 Presence，且服务端返回严格 Room Control。不存在轮询路由。
 

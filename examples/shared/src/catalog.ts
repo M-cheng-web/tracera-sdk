@@ -45,13 +45,6 @@ export const EXAMPLE_CATALOG: readonly ExampleCatalogEntry[] = Object.freeze([
     accessKey: "pk_SdkExampleElectron",
   },
   {
-    id: "uniapp",
-    title: "UniApp H5",
-    runtime: "UniApp request",
-    projectType: "web",
-    accessKey: "pk_SdkExampleUniApp",
-  },
-  {
     id: "custom-plugin",
     title: "Custom Plugin",
     runtime: "Browser plugin",

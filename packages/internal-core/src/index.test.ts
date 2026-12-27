@@ -356,7 +356,7 @@ describe("bounded core", () => {
     });
   });
 
-  it("normalizes request classification once for Browser and UniApp", () => {
+  it("normalizes request classification once for Browser and WeChat MiniApp", () => {
     const defaults = resolveDefaultHttpClassification({
       status: 503,
       transportState: "completed",

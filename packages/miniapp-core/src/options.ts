@@ -27,7 +27,7 @@ export type ResolvedMiniAppOptions = Readonly<{
   accessKey?: string;
   environment?: string;
   appVersion?: string;
-  sdkName: "@tracera/wechat-miniapp" | "@tracera/uniapp";
+  sdkName: "@tracera/wechat-miniapp";
   capabilityProfile: TraceraEventCapabilityProfile;
   localCollection: LocalCollectionPolicy;
   optedOut: boolean;
@@ -93,16 +93,11 @@ export function normalizeMiniAppOptions(
         }
       : undefined;
   const framework = options.adapter.framework;
-  const sdkName =
-    framework === "wechat-miniapp" || framework === "wechat-minigame"
-      ? "@tracera/wechat-miniapp"
-      : "@tracera/uniapp";
+  const sdkName = "@tracera/wechat-miniapp" as const;
   const capabilityProfile =
-    framework === "wechat-miniapp"
-      ? TRACERA_EVENT_CAPABILITY_PROFILE.WECHAT_MINIAPP
-      : framework === "wechat-minigame"
-        ? TRACERA_EVENT_CAPABILITY_PROFILE.WECHAT_MINIGAME
-        : TRACERA_EVENT_CAPABILITY_PROFILE.UNIAPP;
+    framework === "wechat-minigame"
+      ? TRACERA_EVENT_CAPABILITY_PROFILE.WECHAT_MINIGAME
+      : TRACERA_EVENT_CAPABILITY_PROFILE.WECHAT_MINIAPP;
 
   const parsedTags = options.tags ? parseJsonObject(options.tags, "tags") : {};
   if (utf8ByteLength(JSON.stringify(parsedTags)) > MAX_TAG_BYTES) {

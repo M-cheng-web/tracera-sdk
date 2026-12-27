@@ -1,6 +1,6 @@
 # `@tracera/wechat-miniapp`
 
-原生微信小程序与小游戏使用本包。UniApp 项目改用 `@tracera/uniapp`。
+原生微信小程序、UniApp（`mp-weixin`）、Taro（`weapp`）与微信小游戏统一使用本包。
 
 ```ts
 import { createTraceraWeChatMiniApp } from "@tracera/wechat-miniapp";

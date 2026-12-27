@@ -62,13 +62,6 @@ function requiredSkillMarkers(artifact) {
         "traceraViteSourceMapsPlugin",
         "SRI",
       ];
-    case "uniapp":
-      return [
-        ...common,
-        "createTraceraUniApp",
-        "wrapRequest",
-        "tracera-sourcemaps.mjs",
-      ];
     case "wechat-miniapp":
       return [
         ...common,
@@ -256,6 +249,16 @@ for (const artifact of manifest.artifacts) {
     if (!fs.statSync(embedded).isFile() || fs.statSync(embedded).size < 1) {
       throw new Error(`TRACERA_DELIVERY_EMBEDDED_ARTIFACT_INVALID:${artifact.file}`);
     }
+    if (embedded.endsWith(".tgz") || embedded.endsWith(".tar.gz")) {
+      const allEntries = String(execFileSync("tar", ["-tzf", embedded], { encoding: "utf8" }))
+        .trim()
+        .split("\n")
+        .filter(Boolean);
+      const appleDouble = allEntries.find((entry) => path.posix.basename(entry).startsWith("._"));
+      if (appleDouble) {
+        throw new Error(`TRACERA_DELIVERY_APPLEDOUBLE_POLLUTION:${artifact.file}:${appleDouble}`);
+      }
+    }
     if (artifact.packageName) {
       const packageJson = JSON.parse(
         String(
@@ -382,7 +385,6 @@ for (const artifact of manifest.artifacts) {
 
 const requiredTargets = [
   "application-sdk:browser",
-  "application-sdk:uniapp",
   "application-sdk:wechat-miniapp",
   "application-sdk:wechat-minigame",
   "application-sdk:ios",

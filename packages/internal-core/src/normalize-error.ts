@@ -260,11 +260,43 @@ function httpOrigin(file: string | undefined, baseUrl?: string): string | undefi
   return file ? parsePortableHttpUrl(file, baseUrl)?.origin : undefined;
 }
 
+type DebugIdLineRange = Readonly<{
+  startLine: number;
+  endLine: number;
+  lineOffset: number;
+  debugId: string;
+  origin?: string;
+}>;
+
 type DebugIdIndex = Readonly<{
   byExact: Map<string, string>;
   byBundlePath: Map<string, Readonly<{ debugId: string; origin?: string }>>;
   byBasename: Map<string, string | null>;
+  rangesByExact: Map<string, DebugIdLineRange[]>;
+  rangesByBundlePath: Map<string, DebugIdLineRange[]>;
 }>;
+
+function matchLineRange(
+  ranges: readonly DebugIdLineRange[] | undefined,
+  line: number,
+  origin: string | undefined,
+): DebugIdLineRange | undefined {
+  if (!ranges || ranges.length === 0 || !Number.isSafeInteger(line) || line < 1) {
+    return undefined;
+  }
+  let best: DebugIdLineRange | undefined;
+  for (const candidate of ranges) {
+    if (origin && candidate.origin && candidate.origin !== origin) continue;
+    if (line < candidate.startLine || line > candidate.endLine) continue;
+    if (
+      !best ||
+      candidate.endLine - candidate.startLine < best.endLine - best.startLine
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
+}
 
 /** Path-only matches must never attribute a third-party file to an app bundle. */
 function findDebugId(
@@ -276,13 +308,47 @@ function findDebugId(
   const exact = file ? index.byExact.get(file) : undefined;
   if (exact || !bundlePath) return exact;
   const origin = httpOrigin(file, baseUrl);
+  const baseOrigin = httpOrigin(baseUrl);
   const byPath = index.byBundlePath.get(bundlePath);
   if (byPath && (!origin || !byPath.origin || byPath.origin === origin)) {
     return byPath.debugId;
   }
-  if (origin && origin !== httpOrigin(baseUrl)) return undefined;
+  if (origin && origin !== baseOrigin) return undefined;
   const basename = bundlePath.split("/").pop();
   return (basename && index.byBasename.get(basename)) || undefined;
+}
+
+function resolveFrameDebugLocation(
+  index: DebugIdIndex,
+  file: string | undefined,
+  bundlePath: string | undefined,
+  line: number,
+  baseUrl?: string,
+): Readonly<{ debugId?: string; line: number }> {
+  const origin = httpOrigin(file, baseUrl);
+  const matchedRange =
+    (file ? matchLineRange(index.rangesByExact.get(file), line, origin) : undefined) ??
+    (bundlePath
+      ? matchLineRange(index.rangesByBundlePath.get(bundlePath), line, origin)
+      : undefined);
+  if (matchedRange) {
+    const adjusted = line - matchedRange.lineOffset;
+    return {
+      debugId: matchedRange.debugId,
+      line: adjusted >= 1 ? adjusted : line,
+    };
+  }
+  const bundleRanges = bundlePath ? index.rangesByBundlePath.get(bundlePath) : undefined;
+  if (
+    origin &&
+    bundleRanges &&
+    bundleRanges.length > 0 &&
+    bundleRanges.every((r) => Boolean(r.origin) && r.origin !== origin)
+  ) {
+    return { line };
+  }
+  const debugId = findDebugId(index, file, bundlePath, baseUrl);
+  return { ...(debugId ? { debugId } : {}), line };
 }
 
 function collectDebugIdIndex(baseUrl?: string): DebugIdIndex {
@@ -292,6 +358,26 @@ function collectDebugIdIndex(baseUrl?: string): DebugIdIndex {
     Readonly<{ debugId: string; origin?: string }>
   >();
   const byBasename = new Map<string, string | null>();
+  const rangesByExact = new Map<string, DebugIdLineRange[]>();
+  const rangesByBundlePath = new Map<string, DebugIdLineRange[]>();
+  const pushRange = (
+    target: Map<string, DebugIdLineRange[]>,
+    key: string,
+    range: DebugIdLineRange,
+  ) => {
+    const list = target.get(key) ?? [];
+    if (
+      !list.some(
+        (existing) =>
+          existing.startLine === range.startLine &&
+          existing.endLine === range.endLine &&
+          existing.debugId === range.debugId,
+      )
+    ) {
+      list.push(range);
+      target.set(key, list);
+    }
+  };
   const register = (key: string, debugId: string) => {
     const sanitizedFile = sanitizeFrameFile(key, baseUrl);
     if (sanitizedFile && !byExact.has(sanitizedFile)) {
@@ -299,9 +385,16 @@ function collectDebugIdIndex(baseUrl?: string): DebugIdIndex {
     }
     const bundlePath = normalizeBundlePath(key, baseUrl);
     if (bundlePath) {
-      if (!byBundlePath.has(bundlePath)) {
-        const origin = httpOrigin(key);
+      const origin = httpOrigin(key);
+      const existingPath = byBundlePath.get(bundlePath);
+      if (!existingPath) {
         byBundlePath.set(bundlePath, { debugId, ...(origin ? { origin } : {}) });
+      } else if (
+        !existingPath.origin &&
+        origin &&
+        existingPath.debugId === debugId
+      ) {
+        byBundlePath.set(bundlePath, { debugId, origin });
       }
       const basename = bundlePath.split("/").pop();
       if (basename) {
@@ -313,6 +406,7 @@ function collectDebugIdIndex(baseUrl?: string): DebugIdIndex {
   };
 
   const sources: unknown[] = [];
+  let rawRanges: unknown;
   try {
     const g = globalThis as Record<string, unknown>;
     if (g.__TRACERA_DEBUG_IDS__ && typeof g.__TRACERA_DEBUG_IDS__ === "object") {
@@ -321,8 +415,9 @@ function collectDebugIdIndex(baseUrl?: string): DebugIdIndex {
     if (g._debugIds && typeof g._debugIds === "object") {
       sources.push(g._debugIds);
     }
+    rawRanges = g.__TRACERA_DEBUG_ID_RANGES__;
   } catch {
-    return { byExact, byBundlePath, byBasename };
+    return { byExact, byBundlePath, byBasename, rangesByExact, rangesByBundlePath };
   }
 
   for (const source of sources) {
@@ -349,7 +444,46 @@ function collectDebugIdIndex(baseUrl?: string): DebugIdIndex {
     }
   }
 
-  return { byExact, byBundlePath, byBasename };
+  if (Array.isArray(rawRanges)) {
+    for (const item of rawRanges) {
+      if (!Array.isArray(item) || item.length < 3) continue;
+      const rawStack = typeof item[0] === "string" ? item[0] : "";
+      const debugId = canonicalOptionalText(item[1], MAX_DEBUG_ID);
+      const buildSnippetLine = Number(item[2]);
+      if (
+        !rawStack ||
+        !debugId ||
+        !Number.isSafeInteger(buildSnippetLine) ||
+        buildSnippetLine < 1
+      ) {
+        continue;
+      }
+      for (const line of rawStack.split(/\r?\n/u).slice(0, 16)) {
+        const parsed = parseSingleStackLine(line);
+        if (!parsed) continue;
+        if (parsed.line >= buildSnippetLine) {
+          const lineOffset = parsed.line - buildSnippetLine;
+          const startLine = lineOffset + 1;
+          const endLine = parsed.line;
+          const origin = httpOrigin(parsed.rawFile, baseUrl);
+          const range: DebugIdLineRange = Object.freeze({
+            startLine,
+            endLine,
+            lineOffset,
+            debugId,
+            ...(origin ? { origin } : {}),
+          });
+          const sanitizedFile = sanitizeFrameFile(parsed.rawFile, baseUrl);
+          if (sanitizedFile) pushRange(rangesByExact, sanitizedFile, range);
+          const bundlePath = normalizeBundlePath(parsed.rawFile, baseUrl);
+          if (bundlePath) pushRange(rangesByBundlePath, bundlePath, range);
+        }
+        break;
+      }
+    }
+  }
+
+  return { byExact, byBundlePath, byBasename, rangesByExact, rangesByBundlePath };
 }
 
 export function lookupJsDebugId(
@@ -367,32 +501,50 @@ export function lookupJsDebugId(
   );
 }
 
+function extractJsErrorFramesWithRawLines(
+  stack: string | undefined,
+  index: DebugIdIndex,
+  baseUrl?: string,
+): Array<Readonly<{ frame: JsErrorFrameV2; rawLine: number }>> {
+  if (!stack) return [];
+  const entries: Array<Readonly<{ frame: JsErrorFrameV2; rawLine: number }>> = [];
+  for (const line of stack.split(/\r?\n/u)) {
+    if (entries.length >= MAX_FRAMES) break;
+    const parsed = parseSingleStackLine(line);
+    if (!parsed) continue;
+    const file = sanitizeFrameFile(parsed.rawFile, baseUrl);
+    const bundlePath = normalizeBundlePath(parsed.rawFile, baseUrl);
+    const resolved = resolveFrameDebugLocation(
+      index,
+      file,
+      bundlePath,
+      parsed.line,
+      baseUrl,
+    );
+    entries.push({
+      rawLine: parsed.line,
+      frame: Object.freeze({
+        ...(file ? { file } : {}),
+        ...(bundlePath ? { bundlePath } : {}),
+        ...(parsed.functionName ? { functionName: parsed.functionName } : {}),
+        line: resolved.line,
+        column: parsed.column,
+        ...(resolved.debugId ? { debugId: resolved.debugId } : {}),
+      }),
+    });
+  }
+  return entries;
+}
+
 export function extractJsErrorFrames(
   stack: string | undefined,
   baseUrl?: string,
 ): readonly JsErrorFrameV2[] {
   if (!stack) return Object.freeze([]);
   const index = collectDebugIdIndex(baseUrl);
-  const frames: JsErrorFrameV2[] = [];
-  for (const line of stack.split(/\r?\n/u)) {
-    if (frames.length >= MAX_FRAMES) break;
-    const parsed = parseSingleStackLine(line);
-    if (!parsed) continue;
-    const file = sanitizeFrameFile(parsed.rawFile, baseUrl);
-    const bundlePath = normalizeBundlePath(parsed.rawFile, baseUrl);
-    const debugId = findDebugId(index, file, bundlePath, baseUrl);
-    frames.push(
-      Object.freeze({
-        ...(file ? { file } : {}),
-        ...(bundlePath ? { bundlePath } : {}),
-        ...(parsed.functionName ? { functionName: parsed.functionName } : {}),
-        line: parsed.line,
-        column: parsed.column,
-        ...(debugId ? { debugId } : {}),
-      }),
-    );
-  }
-  return Object.freeze(frames);
+  return Object.freeze(
+    extractJsErrorFramesWithRawLines(stack, index, baseUrl).map((e) => e.frame),
+  );
 }
 
 export function resolveJsErrorDebugMetadata(
@@ -408,26 +560,50 @@ export function resolveJsErrorDebugMetadata(
 ): Readonly<{
   bundlePath?: string;
   debugId?: string;
+  line?: number;
   frames?: readonly JsErrorFrameV2[];
 }> {
-  const parsedFrames = [...extractJsErrorFrames(stack, options.baseUrl)];
+  const index = collectDebugIdIndex(options.baseUrl);
+  const parsedEntries = extractJsErrorFramesWithRawLines(
+    stack,
+    index,
+    options.baseUrl,
+  );
+  const parsedFrames = parsedEntries.map((entry) => entry.frame);
   const explicitFile = options.explicitFile
     ? sanitizeFrameFile(options.explicitFile, options.baseUrl)
     : undefined;
   const explicitBundlePath = options.explicitFile
     ? normalizeBundlePath(options.explicitFile, options.baseUrl)
     : undefined;
-  const explicitDebugId = lookupJsDebugId(
-    explicitFile ?? options.explicitFile,
-    explicitBundlePath,
-    options.baseUrl,
-  );
+  const hasValidExplicitLine =
+    Number.isSafeInteger(options.explicitLine) && Number(options.explicitLine) >= 1;
+  const explicitResolved =
+    explicitFile || explicitBundlePath
+      ? hasValidExplicitLine
+        ? resolveFrameDebugLocation(
+            index,
+            explicitFile ?? options.explicitFile,
+            explicitBundlePath,
+            Number(options.explicitLine),
+            options.baseUrl,
+          )
+        : {
+            debugId: findDebugId(
+              index,
+              explicitFile ?? options.explicitFile,
+              explicitBundlePath,
+              options.baseUrl,
+            ),
+            line: undefined,
+          }
+      : { debugId: undefined, line: undefined };
+  const explicitDebugId = explicitResolved.debugId;
 
   if (
     parsedFrames.length === 0 &&
     (explicitFile || explicitBundlePath) &&
-    Number.isSafeInteger(options.explicitLine) &&
-    Number(options.explicitLine) >= 1
+    hasValidExplicitLine
   ) {
     const col =
       Number.isSafeInteger(options.explicitColumn) &&
@@ -439,33 +615,39 @@ export function resolveJsErrorDebugMetadata(
       Object.freeze({
         ...(file ? { file } : {}),
         ...(explicitBundlePath ? { bundlePath: explicitBundlePath } : {}),
-        line: Number(options.explicitLine),
+        line: explicitResolved.line ?? Number(options.explicitLine),
         column: col,
         ...(explicitDebugId ? { debugId: explicitDebugId } : {}),
       }),
     );
   }
 
-  // Top-level fields all describe one frame. Other frames keep their own ids.
+  // Top-level fields all describe one frame. Match both raw and calibrated line so
+  // lineOffset > 0 (e.g. merged chunks / WeChat define wrappers) keeps location & debugId aligned.
   const location = options.primaryLocation;
-  const primaryFrame =
+  const primaryEntry =
     (location &&
-      parsedFrames.find(
-        (frame) =>
-          frame.file === location.sourceUrl &&
-          frame.line === location.line &&
-          frame.column === location.column,
+      parsedEntries.find(
+        (entry) =>
+          entry.frame.file === location.sourceUrl &&
+          (entry.rawLine === location.line || entry.frame.line === location.line) &&
+          entry.frame.column === location.column,
       )) ||
-    parsedFrames[0];
+    parsedEntries[0];
+  const primaryFrame = primaryEntry?.frame ?? parsedFrames[0];
   const hasExplicitSource = Boolean(explicitFile || explicitBundlePath);
   const bundlePath = hasExplicitSource
     ? explicitBundlePath
     : primaryFrame?.bundlePath;
   const debugId = hasExplicitSource ? explicitDebugId : primaryFrame?.debugId;
+  const resolvedLine = hasExplicitSource
+    ? explicitResolved.line
+    : primaryFrame?.line;
 
   return Object.freeze({
     ...(bundlePath ? { bundlePath } : {}),
     ...(debugId ? { debugId } : {}),
+    ...(resolvedLine !== undefined ? { line: resolvedLine } : {}),
     ...(parsedFrames.length > 0 ? { frames: Object.freeze(parsedFrames) } : {}),
   });
 }

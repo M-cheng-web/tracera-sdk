@@ -64,13 +64,9 @@ export type MiniAppAdapter = Readonly<{
   runtime: object;
   runtimePlatform: Extract<
     RuntimePlatform,
-    | "wechat_miniapp"
-    | "wechat_minigame"
-    | "web"
-    | "ios"
-    | "android"
+    "wechat_miniapp" | "wechat_minigame"
   >;
-  framework: "wechat-miniapp" | "wechat-minigame" | "uniapp";
+  framework: "wechat-miniapp" | "wechat-minigame";
   request: MiniAppRequest;
   getStorage?: (key: string) => unknown;
   setStorage?: (key: string, value: string) => void;

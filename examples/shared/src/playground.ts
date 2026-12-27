@@ -62,7 +62,7 @@ export type ExampleClientFactoryResult = Readonly<{
 }>;
 
 export type ExampleRuntime = Readonly<{
-  platform?: "browser" | "uniapp";
+  platform?: "browser";
   createClient?: (options: TraceraOptions) => ExampleClientFactoryResult;
   install?: (client: TraceraClient) => void | (() => void);
   reportRoute?: (client: TraceraClient, route: string) => void;
@@ -167,11 +167,10 @@ export function mountSdkExample(
   installStyles();
   const root = resolveRoot(target);
   root.classList.add("tracera-example-root");
-  const isUniApp = runtime.platform === "uniapp";
-  const supportsPlugins = !isUniApp && runtime.plugins !== false;
+  const supportsPlugins = runtime.plugins !== false;
   const pluginMarkup =
     !supportsPlugins
-      ? '<p class="muted">当前运行时不支持 Browser 插件；UniApp 不伪装 DOM、PageSpy 或录屏能力。</p>'
+      ? '<p class="muted">当前运行时未启用 Browser 插件。</p>'
       : `
         <div class="facts">
           <strong>PageSpy</strong><span><span class="plugin-state" data-plugin-state="page-spy">disabled</span></span>
@@ -181,23 +180,15 @@ export function mountSdkExample(
           <button data-requires-client data-action="page-spy-enable">启用 PageSpy</button><button data-requires-client data-action="page-spy-disable">停用 PageSpy</button>
           <button data-requires-client data-action="record-screen-enable">启用录屏</button><button data-requires-client data-action="record-screen-disable">停用录屏</button>
         </div>`;
-  const browserNavigationMarkup = isUniApp
-    ? ""
-    : `
+  const browserNavigationMarkup = `
       <button data-page-link="clicks">监控 - 点击事件</button>
       <button data-page-link="resources">监控 - 资源</button>
       <button data-page-link="exposure">监控 - 曝光采集</button>`;
-  const errorsMarkup = isUniApp
-    ? `<article class="card"><h3>主动错误</h3><div class="actions"><button data-requires-client class="danger" data-action="handled-error">上报已处理异常</button></div><p class="muted section-gap">UniApp 示例只验证主动错误 API，不伪装 Browser 的全局错误、资源错误、白屏或录屏采集。</p></article>`
-    : `<article class="card"><h3>普通错误事件</h3><div class="actions"><button data-requires-client class="danger" data-action="js-error">代码错误</button><button data-requires-client class="danger" data-action="promise-error">Promise 错误</button><button data-requires-client class="danger" data-action="console-error">console 错误</button><button data-requires-client class="danger" data-action="handled-error">上报已处理异常</button><button data-requires-client data-action="record-screen-enable">开启错误录屏</button><button data-requires-client data-action="record-screen-disable">关闭错误录屏</button><button data-requires-client class="danger" data-action="blank-screen">4 秒白屏检测</button></div></article>
+  const errorsMarkup = `<article class="card"><h3>普通错误事件</h3><div class="actions"><button data-requires-client class="danger" data-action="js-error">代码错误</button><button data-requires-client class="danger" data-action="promise-error">Promise 错误</button><button data-requires-client class="danger" data-action="console-error">console 错误</button><button data-requires-client class="danger" data-action="handled-error">上报已处理异常</button><button data-requires-client data-action="record-screen-enable">开启错误录屏</button><button data-requires-client data-action="record-screen-disable">关闭错误录屏</button><button data-requires-client class="danger" data-action="blank-screen">4 秒白屏检测</button></div></article>
       <article class="card section-gap"><h3>资源错误事件</h3><div class="actions"><button data-requires-client class="danger" data-action="bad-image">加载错误图片</button><button data-requires-client class="success" data-action="good-image">加载正常图片</button><button data-requires-client class="danger" data-action="bad-audio">加载错误音频</button><button data-requires-client class="danger" data-action="bad-video">加载错误视频</button></div><div class="media-stage" data-media-stage></div></article>
       <article class="card section-gap"><h3>有界错误压力验证</h3><div class="notice">这些按钮只验证队列与采集边界，不代表 SDK 会聚合或重试错误。</div><div class="actions"><button data-requires-client class="danger" data-action="batch-10">立即触发代码错误 10 条</button><button data-requires-client class="danger" data-action="batch-100">立即触发代码错误 100 条</button><button data-requires-client class="danger" data-action="batch-async-20">异步触发代码错误 20 条</button><button data-requires-client class="danger" data-action="batch-async-100">异步触发代码错误 100 条</button><button data-requires-client class="danger" data-action="batch-mixed-10">异步触发 reject、code、console 各 10 条</button></div></article>`;
-  const requestMarkup = isUniApp
-    ? `<article class="card"><h3>UniApp request</h3><div class="actions"><button data-requires-client class="success" data-action="uni-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="uni-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="uni-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="uni-post-fail">异常请求 POST</button><button data-requires-client class="danger" data-action="uni-business-fail">HTTP 200 业务失败</button></div></article>`
-    : `<article class="card"><h3>Axios</h3><div class="actions"><button data-requires-client class="success" data-action="axios-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="axios-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="axios-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="axios-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>XHR</h3><div class="actions"><button data-requires-client class="success" data-action="xhr-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="xhr-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="xhr-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="xhr-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>Fetch</h3><div class="actions"><button data-requires-client class="success" data-action="fetch-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="fetch-post-ok">正常请求 POST</button><button data-requires-client data-action="fetch-get-slow">慢请求 GET (3.2s)</button><button data-requires-client class="danger" data-action="fetch-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="fetch-post-fail">异常请求 POST</button><button data-requires-client class="danger" data-action="fetch-business-fail">HTTP 200 业务失败</button><button data-requires-client data-action="http-abort">Abort</button></div></article>`;
-  const browserPagesMarkup = isUniApp
-    ? ""
-    : `<section class="page" data-page="clicks" hidden><div class="page-head"><h2>监控 - 点击事件</h2><div class="muted">验证声明式父级查找、最近节点、注册式追踪和未埋点反向用例。</div></div><div class="click-grid">
+  const requestMarkup = `<article class="card"><h3>Axios</h3><div class="actions"><button data-requires-client class="success" data-action="axios-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="axios-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="axios-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="axios-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>XHR</h3><div class="actions"><button data-requires-client class="success" data-action="xhr-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="xhr-post-ok">正常请求 POST</button><button data-requires-client class="danger" data-action="xhr-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="xhr-post-fail">异常请求 POST</button></div></article><article class="card section-gap"><h3>Fetch</h3><div class="actions"><button data-requires-client class="success" data-action="fetch-get-ok">正常请求 GET</button><button data-requires-client class="success" data-action="fetch-post-ok">正常请求 POST</button><button data-requires-client data-action="fetch-get-slow">慢请求 GET (3.2s)</button><button data-requires-client class="danger" data-action="fetch-get-fail">异常请求 GET</button><button data-requires-client class="danger" data-action="fetch-post-fail">异常请求 POST</button><button data-requires-client class="danger" data-action="fetch-business-fail">HTTP 200 业务失败</button><button data-requires-client data-action="http-abort">Abort</button></div></article>`;
+  const browserPagesMarkup = `<section class="page" data-page="clicks" hidden><div class="page-head"><h2>监控 - 点击事件</h2><div class="muted">验证声明式父级查找、最近节点、注册式追踪和未埋点反向用例。</div></div><div class="click-grid">
         <article class="click-case"><h3>父级声明式埋点</h3><div class="muted">点击叶子按钮，应命中外层 trackingId。</div><div class="click-layer" data-tracera-track-id="example_click_parent" data-tracera-track-name="父级追踪节点"><div class="click-leaf"><span>未埋点叶子</span><button data-requires-client data-action="click-demo">点击叶子</button></div></div></article>
         <article class="click-case"><h3>最近声明式节点</h3><div class="muted">内外层都有标记，应命中更近的内层。</div><div class="click-layer" data-tracera-track-id="example_click_outer" data-tracera-track-name="外层追踪节点">外层<div class="click-layer inner" data-tracera-track-id="example_click_inner" data-tracera-track-name="内层追踪节点"><div class="click-leaf"><span>内层叶子</span><button data-requires-client data-action="click-demo">点击内层</button></div></div></div></article>
         <article class="click-case"><h3>注册式埋点</h3><div class="muted">运行时注册父节点，并验证注销与重新注册。</div><div class="click-layer" data-registered-click><div class="click-leaf"><span>注册目标</span><button data-requires-client data-action="click-demo">点击注册节点</button></div></div><div class="actions section-gap"><button data-requires-client data-action="click-unregister">注销</button><button data-requires-client data-action="click-register">重新注册</button><span class="local-state" data-click-register-state>未注册</span></div></article>
@@ -360,7 +351,7 @@ export function mountSdkExample(
     badge.className = "report-badge";
     badge.textContent = request.events.length > 0 ? `${request.events.length} evt` : "signal";
     badges.append(badge);
-    if (!isUniApp && typeof window.fetch === "function") {
+    if (typeof window.fetch === "function") {
       const httpBadge = document.createElement("span");
       httpBadge.className = "report-http-badge";
       httpBadge.dataset.httpTone = "pending";
@@ -451,7 +442,7 @@ export function mountSdkExample(
       ? `${sdkStatus.queueEvents} events / ${sdkStatus.queueBytes} bytes / dropped ${sdkStatus.droppedEvents}`
       : "--";
     root.querySelector<HTMLElement>("[data-beacon]")!.textContent =
-      sdkStatus?.pageEndBeacon ?? (isUniApp ? "不适用" : "--");
+      sdkStatus?.pageEndBeacon ?? "--";
     const diagNode = root.querySelector<HTMLElement>("[data-sdk-diagnostics]");
     if (diagNode) {
       if (!active || !diagnostics) {
@@ -631,7 +622,7 @@ export function mountSdkExample(
       tags: { exampleId: entry.id, exampleRuntime: entry.runtime },
     };
     try {
-      if (!isUniApp && typeof window.fetch === "function") {
+      if (typeof window.fetch === "function") {
         const normalizedBase = serverUrl.replace(/\/+$/u, "");
         const collectEndpoint = normalizedBase.endsWith("/api")
           ? `${normalizedBase}/collect`
@@ -703,8 +694,6 @@ export function mountSdkExample(
         isBrowserClient(active.client)
       ) {
         runtime.reportRoute(active.client, `/${entry.id}/home`);
-      } else if (isUniApp) {
-        active.client.reportPageView({ route: `/${entry.id}/home` });
       }
       if (supportsPlugins) {
         void enablePlugin("record-screen", currentGeneration);
@@ -728,8 +717,6 @@ export function mountSdkExample(
     if (runtime.reportRoute && isBrowserClient(client)) {
       history.pushState({}, "", route);
       runtime.reportRoute(client, route);
-    } else if (isUniApp) {
-      client.reportPageView({ route, attributes: { exampleId: entry.id } });
     } else {
       history.pushState({}, "", route);
     }
@@ -740,18 +727,10 @@ export function mountSdkExample(
   };
   const hostRequest = (
     label: string,
-    transport: "axios" | "xhr" | "fetch" | "uni",
+    transport: "axios" | "xhr" | "fetch",
     method: "GET" | "POST",
     path: string,
   ) => {
-    if (transport === "uni") {
-      if (!runtime.request) {
-        showMessage("当前示例没有 UniApp request 运行时", "error");
-        return;
-      }
-      observeRequest(label, runtime.request(path, method));
-      return;
-    }
     if (transport === "axios") {
       observeRequest(
         label,
@@ -976,12 +955,12 @@ export function mountSdkExample(
       return;
     }
 
-    const requestAction = /^(axios|xhr|fetch|uni)-(get|post)-(ok|fail)$/u.exec(
+    const requestAction = /^(axios|xhr|fetch)-(get|post)-(ok|fail)$/u.exec(
       action,
     );
     if (requestAction) {
       const method = requestAction[2]!.toUpperCase() as "GET" | "POST";
-      const transport = requestAction[1] as "axios" | "xhr" | "fetch" | "uni";
+      const transport = requestAction[1] as "axios" | "xhr" | "fetch";
       const succeeds = requestAction[3] === "ok";
       hostRequest(
         `${transport} ${method}`,
@@ -990,16 +969,14 @@ export function mountSdkExample(
         succeeds ? EXAMPLE_ROUTE.ok : EXAMPLE_ROUTE.failure,
       );
       showMessage(
-        `已发起 ${transport === "uni" ? "UniApp request" : transport.toUpperCase()} ${method} ${succeeds ? "正常" : "异常"}请求`,
+        `已发起 ${transport.toUpperCase()} ${method} ${succeeds ? "正常" : "异常"}请求`,
       );
       return;
     }
-    const businessFailure = /^(fetch|uni)-business-fail$/u.exec(action);
-    if (businessFailure) {
-      const transport = businessFailure[1] as "fetch" | "uni";
+    if (action === "fetch-business-fail") {
       hostRequest(
-        `${transport} business failure`,
-        transport,
+        "fetch business failure",
+        "fetch",
         "GET",
         EXAMPLE_ROUTE.businessFailure,
       );

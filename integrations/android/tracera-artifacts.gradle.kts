@@ -48,6 +48,21 @@ fun resolveTraceraArtifactsCli(): String {
     )
 }
 
+fun runTraceraUpload(cli: String, manifestPath: String, archivePath: String, serverUrl: String, symbolKey: String) {
+    val pb = ProcessBuilder(
+        cli, "upload",
+        "--manifest", manifestPath,
+        "--archive", archivePath,
+        "--server-url", serverUrl,
+    )
+    pb.environment()["TRACERA_SYMBOL_KEY"] = symbolKey
+    pb.inheritIO()
+    val exitCode = pb.start().waitFor()
+    if (exitCode != 0) {
+        throw GradleException("tracera-artifacts upload failed with exit code $exitCode")
+    }
+}
+
 tasks.register<Exec>("uploadTraceraReleaseMapping") {
     dependsOn("minifyReleaseWithR8")
     val mapping = layout.buildDirectory.file("outputs/mapping/release/mapping.txt")
@@ -57,7 +72,7 @@ tasks.register<Exec>("uploadTraceraReleaseMapping") {
         val cli = resolveTraceraArtifactsCli()
         val args = mutableListOf(
             cli, "manifest",
-            "--type", "android_mapping",
+            "--type", "proguard",
             "--input", mapping.get().asFile.absolutePath,
             "--application-id", traceraApplicationId.get(),
             "--application-version", traceraApplicationVersion.get(),
@@ -71,16 +86,13 @@ tasks.register<Exec>("uploadTraceraReleaseMapping") {
         commandLine(args)
     }
     doLast {
-        val cli = resolveTraceraArtifactsCli()
-        project.exec {
-            commandLine(
-                cli, "upload",
-                "--manifest", manifest.get().asFile.absolutePath,
-                "--archive", archive.get().asFile.absolutePath,
-                "--server-url", traceraServerUrl.get(),
-            )
-            environment("TRACERA_SYMBOL_KEY", traceraSymbolKey.get())
-        }
+        runTraceraUpload(
+            resolveTraceraArtifactsCli(),
+            manifest.get().asFile.absolutePath,
+            archive.get().asFile.absolutePath,
+            traceraServerUrl.get(),
+            traceraSymbolKey.get(),
+        )
     }
 }
 
@@ -92,7 +104,7 @@ tasks.register<Exec>("uploadTraceraReleaseNativeSymbols") {
         val cli = resolveTraceraArtifactsCli()
         commandLine(
             cli, "manifest",
-            "--type", "android_native_symbols",
+            "--type", "elf",
             "--input", symbols.get(),
             "--application-id", traceraApplicationId.get(),
             "--application-version", traceraApplicationVersion.get(),
@@ -102,15 +114,12 @@ tasks.register<Exec>("uploadTraceraReleaseNativeSymbols") {
         )
     }
     doLast {
-        val cli = resolveTraceraArtifactsCli()
-        project.exec {
-            commandLine(
-                cli, "upload",
-                "--manifest", manifest.get().asFile.absolutePath,
-                "--archive", archive.get().asFile.absolutePath,
-                "--server-url", traceraServerUrl.get(),
-            )
-            environment("TRACERA_SYMBOL_KEY", traceraSymbolKey.get())
-        }
+        runTraceraUpload(
+            resolveTraceraArtifactsCli(),
+            manifest.get().asFile.absolutePath,
+            archive.get().asFile.absolutePath,
+            traceraServerUrl.get(),
+            traceraSymbolKey.get(),
+        )
     }
 }

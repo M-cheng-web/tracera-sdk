@@ -10,6 +10,33 @@ import type {
   MiniAppRequestTask,
 } from "./types";
 
+function readHeaderCaseInsensitive(
+  headers: Record<string, string> | undefined,
+  target: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const lower = target.toLowerCase();
+  const value = Object.entries(headers).find(
+    ([name]) => name.toLowerCase() === lower,
+  )?.[1];
+  return typeof value === "string" ? value : undefined;
+}
+
+function parseRetryAfterMs(headerValue: string | undefined): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.round(seconds * 1_000);
+  }
+  const timestamp = Date.parse(trimmed);
+  if (Number.isFinite(timestamp)) {
+    return Math.max(0, timestamp - Date.now());
+  }
+  return undefined;
+}
+
 export function createMiniAppTransport(
   input: Readonly<{
     adapter: MiniAppAdapter;
@@ -67,11 +94,18 @@ export function createMiniAppTransport(
             if (settled) return;
             settled = true;
             cleanup();
+            const status = response.statusCode;
+            if (status === 429 || status === 503) {
+              const retryAfterMs = parseRetryAfterMs(
+                readHeaderCaseInsensitive(response.header, "retry-after"),
+              );
+              resolve(retryAfterMs !== undefined ? { retryAfterMs } : {});
+              return;
+            }
             if (!transportOptions.readControl) {
               resolve({});
               return;
             }
-            const status = response.statusCode;
             // Gateway errors and empty or non-JSON bodies carry no control data.
             if (
               (status !== undefined && (status < 200 || status > 299)) ||
@@ -81,13 +115,13 @@ export function createMiniAppTransport(
               resolve({});
               return;
             }
-            const requestId = Object.entries(response.header ?? {}).find(
-              ([name]) => name.toLowerCase() === "x-request-id",
-            )?.[1];
-            const cleanRequestId =
-              typeof requestId === "string"
-                ? stripControlChars(requestId).trim()
-                : undefined;
+            const requestId = readHeaderCaseInsensitive(
+              response.header,
+              "x-request-id",
+            );
+            const cleanRequestId = requestId
+              ? stripControlChars(requestId).trim()
+              : undefined;
             resolve({
               body: response.data,
               ...(cleanRequestId ? { requestId: cleanRequestId } : {}),

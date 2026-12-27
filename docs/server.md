@@ -74,11 +74,11 @@ Browser、iOS 与 Android 会对较大的批次使用 `Content-Encoding: gzip`�
 
 实现三个显式步骤：签发绑定 Project/Session 或 Application-Build Identity/Type/Size/Hash 的短期 Ticket；只使用该 Ticket 接收对象；仅在验证存储 Size 与 SHA-256 后 Complete。`parseArtifact*` 函数校验 JSON 边界。Collect Attachment 校验必须证明已提交状态，并且 Project/Session 匹配。
 
-Build 级符号通过独立的 `POST /api/symbols/upload-tickets` → `PUT /api/symbols/uploads/:ticketId` → `POST /api/symbols/uploads/:ticketId/complete` 接口上传，仅鉴权项目级 `x-tracera-symbol-key: sym_...`，支持 `application/zip` 与 200 MiB 压缩上限，入库后不可覆盖（异摘要返回 `409 SYMBOL_ARTIFACT_IMMUTABLE`）。类型为 `apple_dsym`、`android_mapping`、`android_native_symbols` 与 `browser_sourcemap`（符号接口 `kind: "sourcemap_bundle"`）。符号化前 Application ID、Application Version、Build Number 或 JS `debugId`/`bundlePath` 必须严格匹配。将 `raw`、`symbolicating`、`missing_artifact`、`identity_mismatch`、`failed` 与 `symbolicated` 保持为不同状态。绝不选择相近版本或猜测可读 Frame；符号化投影必须保留 Raw Address 与实际使用的准确 Artifact Identity。
+Build 级符号通过独立的 `POST /api/symbols/upload-tickets` → `PUT /api/symbols/uploads/:ticketId` → `POST /api/symbols/uploads/:ticketId/complete` 接口上传，仅鉴权项目级 `x-tracera-symbol-key: sym_...`，支持 `application/zip` 与 200 MiB 压缩上限，入库后不可覆盖（异摘要返回 `409 SYMBOL_ARTIFACT_IMMUTABLE`）。类型统一为 `dsym`、`proguard`、`elf` 与 `sourcemap_bundle`。符号化前 Application ID、Application Version、Build Number 或 JS `debugId`/`bundlePath` 必须严格匹配。将 `raw`、`symbolicating`、`missing_artifact`、`identity_mismatch`、`failed` 与 `symbolicated` 保持为不同状态。绝不选择相近版本或猜测可读 Frame；符号化投影必须保留 Raw Address 与实际使用的准确 Artifact Identity。
 
 ## 多平台投影
 
-保持 `runtimePlatform`（`web | ios | android | wechat_miniapp | wechat_minigame`）与 `framework` 分离。UniApp 使用编译宿主加 `framework: "uniapp"`（包括 `web × uniapp`）。Page 与 Screen 事实投影到同一个 View 模型，同时保留原始 Event Identity、Platform 与 Framework。缺失平台事实保持缺失，绝不写成零或伪造 Browser 字段。
+保持 `runtimePlatform`（`web | ios | android | wechat_miniapp | wechat_minigame`）与 `framework` 分离。Page 与 Screen 事实投影到同一个 View 模型，同时保留原始 Event Identity、Platform 与 Framework。缺失平台事实保持缺失，绝不写成零或伪造 Browser 字段。
 
 Lifecycle、HTTP、Performance、Session、User、Tag 与自定义事实可以复用一个应用域。Browser/JS Error、MiniApp Error、原生 Crash、Android ANR 与 Apple Hang 进入同一个错误发现流程。原生 Thread、Raw Address、技术 Build Identity 与 Symbolization State 是详情证据，不是独立的每平台 Admin。兼容 Consumer 应复用现有概览、Session/View、HTTP、Performance 与 Error 页面，只增加必要的 Platform/Framework Filter 与原生错误详情。
 

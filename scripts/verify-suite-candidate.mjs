@@ -239,7 +239,7 @@ for (const [kind, expected] of Object.entries({
   "apple-source": 1,
   "artifact-cli": 5,
   "build-integration": 2,
-  "delivery-sdk": 6,
+  "delivery-sdk": 5,
   "delivery-agent": 4,
   license: 1,
   notice: 1,

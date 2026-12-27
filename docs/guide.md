@@ -4,7 +4,7 @@
 
 1. 在 Admin 新增接入应用，并选择与真实运行端一致的应用类型。
 2. 在应用详情取得 `serverUrl + accessKey`（如需上传 Source Map，再申请项目级 `TRACERA_SYMBOL_KEY` `sym_...`）。
-3. 按本页初始化 `@tracera/browser`；各 Web 框架路由与错误接入、以及 UniApp 请继续阅读[框架与运行时](./frameworks.md)。
+3. 按本页初始化 `@tracera/browser`；各 Web 框架路由与错误接入，以及 UniApp / Taro 与微信小程序/小游戏请继续阅读[框架与运行时](./frameworks.md)。
 4. 可先通过 `POST {serverUrl}/collect-verify` 验证连通性、认证与能力边界（零落库、零配额消耗），再在真实应用中产生访问或错误，返回 Admin 确认服务端已经出现首批事实。
 
 如果目标是系统主机，不要安装应用 SDK，请改用[系统 Agent](../agent/system/README.md)。

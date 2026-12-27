@@ -12,6 +12,11 @@ coverage/
 .cxx/
 native/android/**/build/
 consumers/**/build/
+probes/**/build/
+probes/**/*.xcodeproj/
+probes/**/.gradle/
+probes/**/local.properties
+probes/android-emulator/app/src/main/jniLibs/
 playwright-report/
 test-results/
 *.tgz

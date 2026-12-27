@@ -20,7 +20,7 @@ Tracera 用户只提供服务端 URL 与公开 Access Key。SDK 创建预期 Hea
 
 ## 版本边界
 
-Package Version、自动产生的 `sdkVersion`、线协议 `schemaVersion`、插件 `apiVersion` 与部署 Revision 是技术兼容事实，必须显式存在。`appVersion` 是 Tracera 一等客观采集维度（原生 iOS/Android 默认从安装包元数据读取，微信小程序可从账号信息自动读取，Web/UniApp 由构建或初始化显式注入），与 `userId`/`userName`、`sessionId` 共同构成版本、用户、会话三维客观诊断基座；SDK 仍不创建任意用户画像表或非标准业务属性模型。
+Package Version、自动产生的 `sdkVersion`、线协议 `schemaVersion`、插件 `apiVersion` 与部署 Revision 是技术兼容事实，必须显式存在。`appVersion` 是 Tracera 一等客观采集维度（原生 iOS/Android 默认从安装包元数据读取，微信小程序可从账号信息自动读取，Web 由构建或初始化显式注入），与 `userId`/`userName`、`sessionId` 共同构成版本、用户、会话三维客观诊断基座；SDK 仍不创建任意用户画像表或非标准业务属性模型。
 
 ## 端到端流程
 

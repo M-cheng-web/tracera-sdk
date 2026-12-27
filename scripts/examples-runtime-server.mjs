@@ -12,7 +12,6 @@ const examples = [
   ["angular", "vite"],
   ["svelte", "vite"],
   ["electron-renderer", "vite"],
-  ["uniapp", "vite"],
   ["custom-plugin", "vite"],
   ["custom-server", "vite"],
 ];

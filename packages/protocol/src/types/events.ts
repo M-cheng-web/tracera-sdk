@@ -447,7 +447,7 @@ export type CollectEventForCapabilityProfile<
   TProfile extends TraceraEventCapabilityProfile,
 > = TProfile extends "browser"
   ? BrowserCollectEventV2
-  : TProfile extends "uniapp" | "wechat_miniapp"
+  : TProfile extends "wechat_miniapp"
     ? MiniAppCollectEventV2
     : TProfile extends "wechat_minigame"
       ? MiniGameCollectEventV2

@@ -576,9 +576,47 @@ class TraceraClientTest {
         val thread = threads.single() as Map<*, *>
         val frames = thread["frames"] as List<*>
         val frame = frames.single() as Map<*, *>
+        // Without a matching sidecar loadAddress, canonicalProgramCounter (0x90ab) is preserved
+        // so early cold-start or lazy-loaded .so crashes still symbolize accurately.
         assertEquals("0x90ab", frame["instructionAddress"])
         assertEquals("build-id-test", frame["imageId"])
+        assertEquals(null, frame["imageAddress"])
         assertEquals(false, record.exists())
+
+        // With a matching sidecar carrying runtime loadAddress, raw runtime PC (programCounter=0x5678)
+        // is paired with imageAddress in one consistent runtime coordinate system.
+        record.writeBytes(bytes.array())
+        val matchingSidecar = CrashSidecar(
+            crashReportId = "crash-fixed-001",
+            clientId = "client-1",
+            sessionId = "session-1",
+            userId = null,
+            userName = null,
+            appVersion = "1",
+            environment = "production",
+            networkType = "wifi",
+            tags = emptyMap(),
+            collectionPolicy = null,
+            build = BuildIdentity("io.tracera.test", "1", "1", "debug-test"),
+            binaryImages = listOf(
+                NativeBinaryImage(
+                    imageId = "build-id-test",
+                    abi = "arm64-v8a",
+                    name = "libapp.so",
+                    loadAddress = "0x7b00000000",
+                    sizeBytes = 0x20000,
+                    buildId = "build-id-test",
+                ),
+            ),
+        )
+        NativeCrashIntegration.consume(client!!, record, matchingSidecar)
+        client!!.flush().get(5, TimeUnit.SECONDS)
+        val runtimeCrash = envelopes.flatMap { it.events }.last { it.name == "native_crash" }
+        val runtimeFrame = ((runtimeCrash.data["threads"] as List<*>).single() as Map<*, *>)
+            .let { (it["frames"] as List<*>).single() as Map<*, *> }
+        assertEquals("0x5678", runtimeFrame["instructionAddress"])
+        assertEquals("0x7b00000000", runtimeFrame["imageAddress"])
+        assertEquals("build-id-test", runtimeFrame["imageId"])
     }
 
     @Test

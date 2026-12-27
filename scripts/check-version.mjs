@@ -28,7 +28,6 @@ for (const sibling of ["tracera", "tracera-release"]) {
 const packageDirectories = [
   "protocol",
   "browser",
-  "uniapp",
   "wechat-miniapp",
   "plugin-page-spy",
   "plugin-record-screen",

@@ -28,21 +28,6 @@
       "error/resource",
       "error/blank_screen"
     ],
-    "uniapp": [
-      "network/http",
-      "performance/custom_metric",
-      "error/handled",
-      "custom/*",
-      "lifecycle/app_start",
-      "lifecycle/app_foreground",
-      "lifecycle/app_background",
-      "view/page_view",
-      "view/page_end",
-      "performance/app_start",
-      "performance/screen_render",
-      "error/javascript",
-      "error/unhandled_rejection"
-    ],
     "wechat_miniapp": [
       "network/http",
       "performance/custom_metric",

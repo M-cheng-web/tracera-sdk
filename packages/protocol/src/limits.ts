@@ -51,10 +51,10 @@ export const TRACERA_PROTOCOL_LIMITS = Object.freeze({
 } as const);
 
 export const TRACERA_DEBUG_ARTIFACT_TYPE = Object.freeze({
-  APPLE_DSYM: "apple_dsym",
-  ANDROID_MAPPING: "android_mapping",
-  ANDROID_NATIVE_SYMBOLS: "android_native_symbols",
-  BROWSER_SOURCEMAP: "browser_sourcemap",
+  APPLE_DSYM: "dsym",
+  ANDROID_MAPPING: "proguard",
+  ANDROID_NATIVE_SYMBOLS: "elf",
+  BROWSER_SOURCEMAP: "sourcemap_bundle",
 } as const);
 
 export type DebugArtifactType =

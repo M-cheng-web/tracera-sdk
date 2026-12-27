@@ -829,3 +829,36 @@ test("boolean flags accept only a bare flag, true or false", () => {
     assert.throws(() => parseBooleanFlag("strip", value), /--strip/u);
   }
 });
+
+test("Vite loads vite.config.mjs importing traceraViteSourceMapsPlugin without hashbang errors", async () => {
+  const tmp = makeTempDir("tracera-vite-config-load-");
+  try {
+    fs.writeFileSync(
+      path.join(tmp, "index.html"),
+      '<!doctype html><html><body><script type="module" src="/main.js"></script></body></html>',
+    );
+    fs.writeFileSync(
+      path.join(tmp, "main.js"),
+      'export function run() { return "ok"; }\nconsole.log(run());\n',
+    );
+    fs.writeFileSync(
+      path.join(tmp, "vite.config.mjs"),
+      `import { traceraViteSourceMapsPlugin } from ${JSON.stringify(TOOL_CLI_PATH)};\n` +
+        `export default {\n` +
+        `  logLevel: "silent",\n` +
+        `  build: { outDir: "dist", sourcemap: true },\n` +
+        `  plugins: [traceraViteSourceMapsPlugin()],\n` +
+        `};\n`,
+    );
+    await viteBuild({
+      root: tmp,
+      configFile: path.join(tmp, "vite.config.mjs"),
+    });
+    const manifestPath = path.join(tmp, "dist", DEFAULT_MANIFEST_FILENAME);
+    assert.equal(fs.existsSync(manifestPath), true);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    assert.ok(manifest.entries.length >= 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
