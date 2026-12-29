@@ -106,18 +106,19 @@ const batch = parseCollectRequestTolerant(await readCollectBody(request));
 
 ---
 
-## 独立构建、验证与本地示例
+## 独立构建与验证
 
-环境要求：Node.js `>=22.22.2 <23`（推荐 `22.23.1`，见 `.nvmrc`）、pnpm `10.28.2`，运行 Go 测试需本地 Go `1.27.5` 或 Docker。全部 JS/TS 包、协议校验、示例与 Go 模块均可完全脱离闭源服务端仓库独立构建和验证：
+环境要求：Node.js `>=22.22.2 <23`（推荐 `22.23.1`，见 `.nvmrc`）、pnpm `10.28.2`，运行 Go 测试需本地 Go `1.27.5` 或 Docker。全部 JS/TS 包、协议校验、三浏览器宿主语义、零依赖自建服务端参考与 Go 模块均可完全脱离私有服务端仓库独立构建和验证：
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm check:js      # 安全审计、版本校验、Lint、Typecheck、构建、单测、三浏览器/示例/Electron 测试、确定性打包与体积校验
-pnpm agent:test    # Go 主机监控 Agent 测试
+pnpm check:js       # 安全审计、版本校验、Lint、Typecheck、构建、单测、三浏览器语义、确定性打包与体积校验
+pnpm agent:test     # Go 主机监控 Agent 测试
 pnpm artifacts:test # Go 原生符号 CLI 测试
+pnpm check:native   # 原生符号 CLI 与 iOS/Android 离线候选构建及消费者校验
 ```
 
-如需本地产出离线 `.tgz` 或目标交付 ZIP，可执行 `pnpm pack:candidate` 或遵循[发布手册](./docs/releasing.md)。如需运行全栈本地联调示例（默认指向 `http://127.0.0.1:7010/api`），请先启动 Tracera 或协议兼容服务端，再运行 `pnpm dev`，详见[本地示例](./docs/examples.md)。
+如需本地产出离线 `.tgz` 或目标交付 ZIP，可执行 `pnpm pack:candidate` 或 `pnpm delivery:candidate`（自动执行 `npm` + `pnpm` 双离线安装验证），详见[发布手册](./docs/releasing.md)与[实现兼容服务端](./docs/server.md)。
 
 ---
 

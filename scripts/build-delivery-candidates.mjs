@@ -8,7 +8,29 @@ import { agentInstallCommands } from "./agent/install-reference.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const version = fs.readFileSync(path.join(root, "VERSION"), "utf8").trim();
-const output = path.join(root, ".artifacts", "delivery");
+
+function parseDeliveryArgs(argv) {
+  let target = null;
+  let outputDir = path.join(root, ".artifacts", "delivery");
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === "--target") {
+      target = argv[++i] || null;
+    } else if (token.startsWith("--target=")) {
+      target = token.slice("--target=".length) || null;
+    } else if (token === "--output") {
+      outputDir = path.resolve(argv[++i] || outputDir);
+    } else if (token.startsWith("--output=")) {
+      outputDir = path.resolve(token.slice("--output=".length) || outputDir);
+    } else {
+      throw new Error(`Unsupported argument for build-delivery-candidates: ${token}`);
+    }
+  }
+  return { target, outputDir };
+}
+
+const cliOptions = parseDeliveryArgs(process.argv.slice(2));
+const output = cliOptions.outputDir;
 const npmRoot = path.join(root, ".artifacts", "sdk-tarballs");
 const nativeRoot = path.join(root, ".artifacts", "native", version);
 const agentRoot = path.join(root, ".artifacts", "agent");
@@ -82,14 +104,15 @@ function packageManifestFromTarball(file) {
   return JSON.parse(run("tar", ["-xOzf", file, "package/package.json"]));
 }
 
-const npmManifest = readJson(path.join(npmRoot, "manifest.json"));
-const npmPackages = new Map(
-  npmManifest.packages.map((item) => {
-    const file = path.join(npmRoot, item.file);
-    const manifest = packageManifestFromTarball(file);
-    return [item.name, { ...item, file, manifest }];
-  }),
-);
+const npmPackages = fs.existsSync(path.join(npmRoot, "manifest.json"))
+  ? new Map(
+      readJson(path.join(npmRoot, "manifest.json")).packages.map((item) => {
+        const file = path.join(npmRoot, item.file);
+        const manifest = packageManifestFromTarball(file);
+        return [item.name, { ...item, file, manifest }];
+      }),
+    )
+  : new Map();
 const sourcePackageDirectories = new Map(
   fs
     .readdirSync(path.join(root, "packages"), { withFileTypes: true })
@@ -981,6 +1004,50 @@ function buildAgentDeliveries(stage, entries) {
       }),
     );
   }
+}
+
+function buildSingleTarget(target, destinationDir) {
+  fs.mkdirSync(destinationDir, { recursive: true });
+  const appProfile = applicationProfiles.find((p) => p.target === target);
+  if (appProfile) {
+    if (npmPackages.size === 0) {
+      throw new Error("TRACERA_DELIVERY_NPM_MANIFEST_MISSING: run pnpm pack:candidate first");
+    }
+    const sdkFile = path.join(
+      destinationDir,
+      `tracera-sdk-${appProfile.target}-${version}.tgz`,
+    );
+    createPackageArchive(appProfile, sdkFile);
+    process.stdout.write(`${sdkFile}\n`);
+    return;
+  }
+  if (target === "ios" || target === "android") {
+    const sdkFile = path.join(
+      destinationDir,
+      `tracera-sdk-${target}-${version}.tar.gz`,
+    );
+    createNativeArtifact(target, sdkFile);
+    process.stdout.write(`${sdkFile}\n`);
+    return;
+  }
+  const agentManifest = readJson(path.join(agentRoot, "manifest.json"));
+  const matchedAgent = agentManifest.artifacts.find(
+    (item) => `${item.os}-${item.arch}` === target,
+  );
+  if (matchedAgent) {
+    const destFile = path.join(destinationDir, matchedAgent.file);
+    fs.copyFileSync(path.join(agentRoot, matchedAgent.file), destFile);
+    process.stdout.write(`${destFile}\n`);
+    return;
+  }
+  throw new Error(
+    `TRACERA_DELIVERY_UNKNOWN_TARGET:${target} (supported: browser, wechat-miniapp, wechat-minigame, ios, android, linux-arm64, linux-amd64, darwin-arm64, windows-amd64)`,
+  );
+}
+
+if (cliOptions.target) {
+  buildSingleTarget(cliOptions.target, output);
+  process.exit(0);
 }
 
 const stage = fs.mkdtempSync(path.join(os.tmpdir(), "tracera-delivery-candidates-"));

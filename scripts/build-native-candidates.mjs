@@ -56,6 +56,22 @@ try {
   for (const item of ["Package.swift", "Tracera.podspec", "README.md", "Sources"]) {
     await cp(path.join(root, "native", "apple", item), path.join(appleStage, item), { recursive: true });
   }
+  // Remove repo-internal conformance executable and test targets from the customer-facing Package.swift
+  // so Xcode local SwiftPM integration resolves cleanly without missing Tests/TraceraTests.
+  await rm(path.join(appleStage, "Sources", "TraceraConformance"), { recursive: true, force: true });
+  const stagedPackageSwift = path.join(appleStage, "Package.swift");
+  const rawPackageSwift = await readFile(stagedPackageSwift, "utf8");
+  const customerPackageSwift = rawPackageSwift
+    .replace(/^\s*\.executable\(name:\s*"tracera-apple-conformance"[^\n]*\n/gmu, "")
+    .replace(/^\s*\.executableTarget\(name:\s*"TraceraConformance"[^\n]*\n/gmu, "")
+    .replace(/^\s*\.testTarget\(name:\s*"TraceraTests"[^\n]*\n/gmu, "");
+  if (
+    customerPackageSwift.includes("TraceraConformance") ||
+    customerPackageSwift.includes("TraceraTests")
+  ) {
+    throw new Error("TRACERA_APPLE_DELIVERY_PACKAGE_SWIFT_SANITIZE_FAILED");
+  }
+  await writeFile(stagedPackageSwift, customerPackageSwift);
   // Explicitly copy and verify Apple Privacy Manifest (App Store mandatory resource)
   const privacyManifestSource = path.join(root, "native", "apple", "Sources", "Tracera", "PrivacyInfo.xcprivacy");
   const privacyManifestDest = path.join(appleStage, "Sources", "Tracera", "PrivacyInfo.xcprivacy");
@@ -85,6 +101,15 @@ try {
   const isolatedApple = path.join(stage, "isolated-apple");
   await mkdir(isolatedApple, { recursive: true });
   execFileSync("tar", ["-xzf", path.join(stage, appleArchive), "-C", isolatedApple]);
+  execFileSync("swift", ["package", "describe"], {
+    cwd: isolatedApple,
+    stdio: "pipe",
+  });
+  execFileSync("swift", ["build"], {
+    cwd: isolatedApple,
+    stdio: "inherit",
+  });
+  await rm(path.join(isolatedApple, ".build"), { recursive: true, force: true });
   execFileSync("pod", ["lib", "lint", "Tracera.podspec", "--allow-warnings", "--skip-tests"], {
     cwd: isolatedApple,
     stdio: "inherit",

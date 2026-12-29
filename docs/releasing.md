@@ -12,7 +12,7 @@ Tracera SDK 当前不发布到 npm Registry。根 `VERSION` 与同级 `tracera`�
    每个 ZIP 恰好包含一个已打包制品和一个与目标绑定的 `SKILL.md`。JavaScript SDK
    tarball 包含全部 Tracera 内部与运行时第三方依赖，宿主框架保留为 peer。
 3. `delivery:candidate` 会自动执行 `delivery:verify`：校验 ZIP 两文件边界、目标身份、
-   SHA-256，并把每个 JavaScript tarball 放进全新临时项目，以 npm offline 模式实际安装；
+   SHA-256，并把每个 JavaScript tarball 放进全新临时项目，以 `npm` 与 `pnpm` 双离线模式实际安装；
    Browser 与 Node 协议包还会执行模块导入。
 4. 运行 `pnpm suite:candidate` 生成内部汇总候选。它除目标 ZIP 外还保留发布构建所需的
    npm、原生、Artifact CLI、系统 Agent 与统一 manifest；该 Suite 不是客户
@@ -42,5 +42,4 @@ corepack pnpm release:ship --profile official
 - 任一检查失败都表示本次候选不可交付；修复 canonical source 后重新生成，不能手改
   tarball、ZIP、Skill、manifest、checksum 或 dist。
 - Candidate 构建不能被描述为小程序开发者工具、模拟器、真机或生产业务闭环。
-- Web/H5 与 Electron Renderer 是当前完整端到端路径；其余运行端只按 manifest 中的
-  源码、协议、构建或确定性测试证据描述。
+- Web/H5 是当前完整三浏览器端到端路径（Electron Renderer 共用 `@tracera/browser` 契约，不宣称独立 Electron 壳 E2E）；其余运行端只按 manifest 中的源码、协议、构建或确定性测试证据描述。

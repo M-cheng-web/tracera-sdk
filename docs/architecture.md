@@ -22,10 +22,10 @@ Browser 使用 TypeScript Web Pipeline。微信小程序与微信小游戏使用
 | 统一 Node 开发与 CI CLI | `tools/tracera-cli.mjs` | 前端/小程序 CI、开发者本机与 AI IDE | JS Source Map 上传（`symbols upload`）、CI 发版门禁（`release-check`）、接入探针（`verify`）与 MCP 初始化（`mcp init`）；分工边界见[原生可靠性与调试制品](./native.md) |
 | 原生 Debug Artifact CLI（`tracera-artifacts`） | `cli/artifacts` | Xcode、Gradle Build 与原生 CI Runner | 静态 Go 二进制，凭 `TRACERA_SYMBOL_KEY` 执行最高 200 MiB 原生符号 Manifest 打包与无总超时流式上传 |
 | 异步请求归因 | 运行时专属 HTTP Collector 与 `packages/internal-core` Snapshot | Browser 与微信小程序/小游戏 | 请求开始时间、View、Session、User 与策略在完成前保持冻结；定向单元及浏览器测试 |
-| Web 框架宿主 | `@tracera/browser` 公共 API 与示例 | Vue 2/3、React、Nuxt、Next、Angular、Svelte 与 Electron Renderer | 无独立框架包装包；示例构建与 Chromium 运行测试 |
-| PageSpy 控制 | `packages/plugin-page-spy` | 显式安装 Browser 插件 | 带命名空间的 Signal/Control 侧链与延迟上游加载；单元、浏览器与示例测试 |
-| 录屏 Artifact | `packages/plugin-record-screen` | 显式安装 Browser 插件 | Ticket/Upload/Complete 侧链与已提交错误附件；单元及 tarball 测试 |
-| 自定义认证与 Custom Server | Browser / MiniApp 最终 Header Hook、Browser Beacon Body Hook 与 `@tracera/protocol` | 非 Tracera 部署 | 使用同一条 Transport Pipeline，Custom 模式不要求 Tracera Key；Custom Server 示例与独立解析 |
+| Web 框架宿主 | `@tracera/browser` 公共 API 与文档接入配方 | Vue 2/3、React、Nuxt、Next、Angular、Svelte 与 Electron Renderer | 无独立框架包装包；三浏览器宿主语义与离线 tarball 消费验证（Electron Renderer 共用 `@tracera/browser` 契约） |
+| PageSpy 控制 | `packages/plugin-page-spy` | 显式安装 Browser 插件 | 带命名空间的 Signal/Control 侧链与延迟上游加载；单元、三浏览器与全栈闭环测试 |
+| 录屏 Artifact | `packages/plugin-record-screen` | 显式安装 Browser 插件 | Ticket/Upload/Complete 侧链与已提交错误附件；单元、离线 tarball 与全栈闭环测试 |
+| 自定义认证与 Custom Server | Browser / MiniApp 最终 Header Hook、Browser Beacon Body Hook 与 `@tracera/protocol` | 非 Tracera 部署 | 使用同一条 Transport Pipeline，Custom 模式不要求 Tracera Key；`examples/custom-server/src/index.ts` 参考实现与独立解析测试 |
 | 系统监控 | `agent/system` | 兼容 Tracera 的 Hub | 独立 WebSocket/CBOR 协议域及自身线版本；Go 测试、四目标包与校验和 |
 | Suite 版本与候选组装 | 根 `VERSION`、`CHANGELOG.md` 与 `scripts/` | npm/Agent/文档发布 Consumer | 一个 Suite 版本与一个 Manifest，协议身份独立；Dirty/本地和 Clean/正式门禁 |
 
@@ -89,7 +89,7 @@ HTTP Collector 是唯一拥有 `checkRequest` 分类的 Collector。其响应 Bo
 3. 更新平台 Transport 适配器；
 4. 更新各个 Collector 或插件；
 5. 只有线契约变化时，才更新 Tracera Consumer、存储、查询与 Admin；
-6. 在同一变更中更新测试、示例与文档；
+6. 在同一变更中更新测试、参考实现与文档；
 7. 构建并检查真实 tarball，再运行隔离的 Tracera tarball 联调。
 
 架构测试执行高价值导入与所有权规则。Collector 专属能力不得创建第二个 Buffer、Sender、Event Factory、Identity Snapshot、Retry Path 或 Delivery State Machine。平台 Transport 是内部适配器，测试可以注入；应用配置不能替换规范传输链路。

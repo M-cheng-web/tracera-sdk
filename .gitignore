@@ -12,15 +12,7 @@ coverage/
 .cxx/
 native/android/**/build/
 consumers/**/build/
-probes/**/build/
-probes/**/*.xcodeproj/
-probes/**/.gradle/
-probes/**/local.properties
-probes/android-emulator/app/src/main/jniLibs/
 playwright-report/
 test-results/
 *.tgz
 .DS_Store
-examples/next/.next/
-examples/next/.next-example-build/
-examples/next/.next-runtime-smoke/

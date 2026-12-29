@@ -84,11 +84,109 @@ Lifecycle、HTTP、Performance、Session、User、Tag 与自定义事实可以�
 
 声称支持前，针对真实服务执行共享 Fixture、原生 Receipt 幂等、每一种 Artifact State 与已知 Frame 符号化。本仓库 Mock Receiver 只证明公共契约，不证明 Tracera 部署已经实现 Consumer 投影。
 
-## PageSpy 与录屏
+## 录屏与 PageSpy
 
 单靠 JSON Parser 无法实现 PageSpy。兼容服务需要权威 Room、一次性 Ticket、Origin/Freshness 校验、WebSocket Relay、Fencing 与固定静态 Client Route。基础 Custom Server 不应返回 `page-spy` Control。
 
 录屏需要对象存储与上述 Artifact 生命周期。服务端不必理解 rrweb Event 才能保存内容，但 Replay UI 必须把存储内容视为不可信数据。
+
+## 自建服务端接入配方
+
+Tracera 官方接入只需要 `serverUrl + accessKey`，下面的配置仅面向自建服务端，不会增加 Tracera 用户的接入步骤。
+
+完全移除 Tracera Access Key：
+
+```ts
+import { createTracera } from "@tracera/browser";
+
+const client = createTracera({
+  serverUrl: "https://collector.example/api",
+  authentication: "custom",
+});
+```
+
+替换为动态 Bearer Token，并增加公司应用标识：
+
+```ts
+import { createTracera } from "@tracera/browser";
+
+const client = createTracera({
+  serverUrl: "https://collector.example/api",
+  authentication: "custom",
+  hooks: {
+    resolveRequestHeaders({ defaultHeaders }) {
+      return {
+        ...defaultHeaders,
+        authorization: `Bearer ${readCurrentToken()}`,
+        "x-company-app-id": "app-1",
+      };
+    },
+  },
+});
+```
+
+映射业务响应中已经暴露给浏览器的关联 Header：
+
+```ts
+hooks: {
+  checkRequest(context) {
+    return {
+      outcome: context.status !== null && context.status >= 200 && context.status < 400
+        ? "success"
+        : "failure",
+      requestId: context.getResponseHeader("x-correlation-id"),
+      traceId: context.getResponseHeader("x-trace-id"),
+    };
+  },
+}
+```
+
+事件级附加事实使用 `attributes`，整次 Collect 的固定部署信息使用初始化时的 `requestExtensions`：
+
+```ts
+client.track("checkout", { step: "paid" }, {
+  attributes: { tenant: "north" },
+});
+
+const client = createTracera({
+  serverUrl: "https://collector.example/api",
+  authentication: "custom",
+  requestExtensions: { deployment: "private-cloud" },
+});
+```
+
+Beacon 无法携带自定义 Header；自建服务端若接收页面退出事件，只能使用独立、受限的 Body 扩展：
+
+```ts
+hooks: {
+  beforeBeacon() {
+    return {
+      extensions: { authentication: { token: readCurrentToken() } },
+    };
+  },
+}
+```
+
+非 `Error` 值会以 `NonErrorThrown` 上报且不会生成虚假堆栈；真实 `Error.cause` 最多保留三层真实错误链：
+
+```ts
+client.reportError({ code: "PAYMENT_REJECTED", retryable: false });
+client.reportError(
+  new Error("checkout failed", {
+    cause: new Error("payment provider unavailable"),
+  }),
+);
+```
+
+初始化阶段和运行阶段的本地诊断均可通过有界快照查看：
+
+```ts
+const stop = client.on("diagnostic", console.warn);
+console.table(client.getDiagnostics().entries);
+stop();
+```
+
+这些配方只改变 SDK 自己的数据面请求，不会修改宿主应用的 `fetch`、XHR 或 `wx.request`。普通 Collect 不持久化，重试规则见[发送与重试](./operations.md#发送与重试)。
 
 ## 本仓库不提供的内容
 

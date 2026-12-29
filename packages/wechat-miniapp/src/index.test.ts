@@ -379,6 +379,43 @@ describe("WeChat Mini Program integration", () => {
     expect(events.some((e) => (e.data as Record<string, unknown>).errorName === "MiniProgramPageNotFound")).toBe(true);
   });
 
+  it("reads already-buffered navigation appLaunch entries from getEntriesByType on init", async () => {
+    const runtime = harness();
+    const observeSpy = vi.fn();
+    const api: WeChatMiniAppApi = {
+      ...runtime.api,
+      getPerformance: () => ({
+        getEntriesByType: (entryType: string) =>
+          entryType === "navigation"
+            ? [{ entryType: "navigation", name: "appLaunch", duration: 248 }]
+            : [],
+        createObserver: () => ({
+          observe: observeSpy,
+          disconnect: vi.fn(),
+        }),
+      }),
+    };
+    client = createTraceraWeChatMiniApp({
+      wx: api,
+      globals: {},
+      serverUrl: "https://collector.test/api",
+      accessKey: "public-key",
+      batch: { flushIntervalMs: 60_000 },
+    });
+    await client.flush();
+
+    const events = runtime.reports.flatMap((r) => r.events as Array<Record<string, unknown>>);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "performance" &&
+          e.name === "app_start" &&
+          (e.data as Record<string, unknown>).durationMs === 248,
+      ),
+    ).toBe(true);
+    expect(observeSpy).not.toHaveBeenCalled();
+  });
+
   it("continues restoring independent host owners when one cleanup throws", async () => {
     const runtime = harness();
     const originalRequest = runtime.api.request;

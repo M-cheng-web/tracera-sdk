@@ -605,7 +605,21 @@ export function installMiniAppIntegrations(
       };
       try {
         const manager = input.api.getPerformance();
-        if (typeof manager?.createObserver === "function") {
+        // Check already-buffered navigation entries in an isolated try/catch so a host
+        // lacking or throwing on getEntriesByType/getEntries never blocks observer install.
+        try {
+          if (typeof manager?.getEntriesByType === "function") {
+            observe(manager.getEntriesByType("navigation"));
+          } else if (typeof manager?.getEntries === "function") {
+            observe(manager.getEntries());
+          }
+        } catch (bufferError) {
+          input.client.recordDiagnostic(
+            "PERFORMANCE_BUFFER_READ_FAILED",
+            safeMessage(bufferError),
+          );
+        }
+        if (!reported && typeof manager?.createObserver === "function") {
           observer = manager.createObserver(observe);
           if (
             typeof observer?.observe !== "function" ||

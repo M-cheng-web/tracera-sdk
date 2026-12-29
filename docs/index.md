@@ -24,9 +24,8 @@ Tracera SDK 采集客观的应用与系统事实。应用 SDK 使用平台中立
 - [Pipeline 架构](./architecture.md)：能力所有权矩阵、主链路、Collector 与插件契约
 - [公共应用遥测协议 V2](./protocol.md)：Collect V2、Beacon、Artifact 与控制面线协议
 - [原生可靠性与调试制品](./native.md)：Apple / Android SQLite WAL Outbox、Crash 边界、Source Map 与符号上传
-- [实现兼容服务端](./server.md)：消费 `@tracera/protocol` 与实现协议兼容 Receiver 的边界
+- [实现兼容服务端](./server.md)：消费 `@tracera/protocol`、自建服务端接入配方与协议兼容 Receiver 参考实现
 - [限制、隐私与运维](./operations.md)：隐私合规（PIPL/Consent-First）、资源预算与常见问题排查
-- [本地示例](./examples.md)：独立运行框架示例与本地联调顺序
 - [设计背景](./design-principles.md)：可移植边界与 Tracera 优先原则
 - [Suite 发布手册](./releasing.md)：候选制品校验与三仓统一离线签名发版边界
 

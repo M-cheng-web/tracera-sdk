@@ -6,9 +6,9 @@
 
 | 运行时家族 | 当前证据 | 含义 |
 | --- | --- | --- |
-| Browser（含 Vue 2/3、React、Nuxt、Next、Angular、Svelte、Electron Renderer 与 UniApp/Taro H5） | 端到端链路 | 通过 Package Build、单元测试、真实浏览器宿主语义、真实框架示例、独立 tarball 消费与 Tracera 本地全栈闭环联调。 |
-| 微信小程序（含 UniApp `mp-weixin` / Taro `weapp`）与微信小游戏 | 确定性宿主测试 + 开发者工具探针 | 已有公共 API、Adapter/Core 所有权、协议输出、确定性测试、微信小程序 `miniprogram-automator` 自动化与小游戏自跑探针；真机验收按业务项目发版前阶段执行。 |
-| iOS（Apple）与 Android | 确定性原生测试 + 模拟器活体探针 | 已有原生源码（含 Apple 静态 KSCrash、Android 16 KB 页对齐原生库）、持久 SQLite Outbox、符合性测试、脱仓消费者编译与 iOS Simulator / Android Emulator 真崩溃恢复与符号还原验证；物理真机与商店构建归属上线前真机验收阶段。 |
+| Browser（含 Vue 2/3、React、Nuxt、Next、Angular、Svelte、Electron Renderer 与 UniApp/Taro H5） | 端到端链路（Electron Renderer 共用 `@tracera/browser` 契约） | 通过 Package Build、单元测试、Chromium/Firefox/WebKit 三浏览器宿主语义、独立 tarball 消费与 Tracera 全栈闭环验收；Electron Renderer 共用 `@tracera/browser` 运行时契约，不单独维护 Electron 壳子 E2E。 |
+| 微信小程序（含 UniApp `mp-weixin` / Taro `weapp`）与微信小游戏 | 确定性宿主测试 + 开发者工具闭环 | 已有公共 API、Adapter/Core 所有权、协议输出、确定性测试与微信开发者工具自动化验证；真机验收按发版前物理真机点检阶段执行。 |
+| iOS（Apple）与 Android | 确定性原生测试 + 模拟器活体闭环 | 已有原生源码（含 Apple 静态 KSCrash、Android 16 KB 页对齐原生库）、持久 SQLite Outbox、符合性测试、脱仓消费者编译与 iOS Simulator / Android Emulator 真崩溃恢复与符号还原验证；物理真机与商店构建归属发版前真机点检阶段。 |
 
 这些标签描述验证证据，不代表第二套协议或不同实现路径。所有端必须遵守同一套严格 V2 Schema，不能创造私有事件名称。目标编译只证明代码、依赖与接线可以构建；获得对应运行证据前，不得宣传为已经通过真机或生产业务验证。
 

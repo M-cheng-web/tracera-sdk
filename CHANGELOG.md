@@ -15,7 +15,7 @@
 - **命令行工具**：符号上传、发版检查与 MCP 配置在输入不完整或校验失败时返回非零退出码，不再报告成功。
 - **主机 Agent**：Windows 计划任务不再因 stderr 输出而中止；安装失败时恢复旧版本；单个请求参数错误返回 `INVALID_REQUEST`，不再断开连接；容器日志脱敏覆盖更多凭据格式。Windows 安装请使用 `-AccessKeyFile`，在当前会话中用管道传入密钥无法生效。
 - **服务端示例**：改用 `parseCollectRequestTolerant`、有上限的 gzip 解压与四态 `deliveryReceipt`。
-- **开发环境**：Node.js 要求收紧为 `>=22.22.2 <23`；新增 `pnpm test:tools`；构建、测试、示例与打包检查脚本可在 Windows 上运行，发版组装仍需 macOS 或 Linux。
+- **开发环境**：Node.js 要求收紧为 `>=22.22.2 <23`；新增 `pnpm test:tools`；构建、测试与打包检查脚本可在 Windows 上运行，发版组装仍需 macOS 或 Linux。
 
 ### 公共协议（`@tracera/protocol`）
 
@@ -42,7 +42,7 @@
 
 - 复用私有 `miniapp-core`，提供统一 options 风格公开门面（`createTraceraWeChatMiniApp`、`createTraceraWeChatMiniGame`）与零 Promise 破坏请求观测；兼容只读/冻结 `wx.request`（输出 `READONLY_HOST` 诊断并提供 `wrapRequest` 显式封装），补齐 `429/503 Retry-After` 退避尊重。
 - 物理移除独立 `@tracera/uniapp` 包；UniApp（Vue 3）与 Taro（React/Vue）的 H5 / 微信小程序构建经实测分别直接复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`（通过条件编译或 Taro 端文件后缀隔离，零跨端桥接黑盒）。
-- 补齐微信小程序 `wx.getNetworkType` 网络类型采集、`Component()` 构造页面自动采集（基于运行时 `this.route` 识别，不误报普通 UI 子组件）与小游戏 `wx.onError` / `wx.onMemoryWarning` 监听（绝不为小游戏伪造 View）；同步提供 `examples/wechat-miniapp`（支持 `miniprogram-automator` 活体探针）与 `examples/wechat-minigame` 自跑示例。
+- 补齐微信小程序 `wx.getNetworkType` 网络类型采集、`Component()` 构造页面自动采集（基于运行时 `this.route` 识别，不误报普通 UI 子组件）与小游戏 `wx.onError` / `wx.onMemoryWarning` 监听（绝不为小游戏伪造 View）。
 
 ### 原生应用（`native/apple` / `native/android`）
 

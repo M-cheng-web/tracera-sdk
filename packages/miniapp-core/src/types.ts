@@ -267,6 +267,8 @@ export type MiniAppHostApi = Readonly<{
     ) => void,
   ) => void;
   getPerformance?: () => Readonly<{
+    getEntries?: () => unknown;
+    getEntriesByType?: (entryType: string) => unknown;
     createObserver?: (callback: (entries: unknown) => void) => Readonly<{
       observe(options: Readonly<{ entryTypes: string[] }>): void;
       disconnect(): void;

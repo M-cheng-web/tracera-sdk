@@ -99,13 +99,112 @@ function requiredSkillMarkers(artifact) {
   }
 }
 
+function verifyInstalledPackage(project, artifact, packageJson) {
+  const installedRoot = installedPackageDirectory(project, artifact.packageName);
+  const installedManifest = JSON.parse(
+    fs.readFileSync(path.join(installedRoot, "package.json"), "utf8"),
+  );
+  if (
+    installedManifest.name !== packageJson.name ||
+    installedManifest.version !== packageJson.version
+  ) {
+    throw new Error(
+      `TRACERA_DELIVERY_OFFLINE_INSTALL_IDENTITY_INVALID:${artifact.file}`,
+    );
+  }
+  const bundledTool = path.join(installedRoot, "tools", "tracera-sourcemaps.mjs");
+  if (!fs.existsSync(bundledTool)) {
+    throw new Error(
+      `TRACERA_DELIVERY_OFFLINE_SOURCEMAPS_TOOL_MISSING:${artifact.file}`,
+    );
+  }
+  const bundledCli = path.join(installedRoot, "tools", "tracera-cli.mjs");
+  if (!fs.existsSync(bundledCli)) {
+    throw new Error(
+      `TRACERA_DELIVERY_OFFLINE_CLI_TOOL_MISSING:${artifact.file}`,
+    );
+  }
+  for (const dependency of packageJson.bundledDependencies || []) {
+    const dependencyManifest = path.join(
+      installedPackageDirectory(installedRoot, dependency),
+      "package.json",
+    );
+    if (!fs.existsSync(dependencyManifest)) {
+      throw new Error(
+        `TRACERA_DELIVERY_OFFLINE_DEPENDENCY_MISSING:${artifact.file}:${dependency}`,
+      );
+    }
+  }
+  if (artifact.target === "wechat-miniapp" || artifact.target === "wechat-minigame") {
+    const mpEntry = path.join(installedRoot, "miniprogram_dist", "index.js");
+    if (!fs.existsSync(mpEntry)) {
+      throw new Error(
+        `TRACERA_DELIVERY_OFFLINE_MINIPROGRAM_DIST_MISSING:${artifact.file}`,
+      );
+    }
+    const mpSource = fs.readFileSync(mpEntry, "utf8");
+    if (/require\(\s*["']@tracera\//u.test(mpSource)) {
+      throw new Error(
+        `TRACERA_DELIVERY_OFFLINE_MINIPROGRAM_DIST_UNBUNDLED_REQUIRE:${artifact.file}`,
+      );
+    }
+    // Evaluate the standalone CommonJS file inside a vm sandbox with a throwing require()
+    // (mirrors WeChat MiniProgram's miniprogram_npm loader and avoids Node's `"type": "module"` clash).
+    execFileSync(
+      process.execPath,
+      [
+        "--eval",
+        [
+          `const fs = require("node:fs");`,
+          `const vm = require("node:vm");`,
+          `const code = fs.readFileSync(${JSON.stringify(mpEntry)}, "utf8");`,
+          `const mod = { exports: {} };`,
+          `vm.runInNewContext(code, { module: mod, exports: mod.exports, require(id) { throw new Error("Unexpected external require: " + id); }, console, setTimeout, clearTimeout, setInterval, clearInterval });`,
+          `if (typeof mod.exports.createTraceraWeChatMiniApp !== "function" || typeof mod.exports.createTraceraWeChatMiniGame !== "function") { process.exit(1); }`,
+        ].join(" "),
+      ],
+      { cwd: os.tmpdir(), encoding: "utf8", stdio: "pipe" },
+    );
+  }
+  if (artifact.target === "browser") {
+    execFileSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "--eval",
+        [
+          `await import(${JSON.stringify(artifact.packageName)});`,
+          `await import(${JSON.stringify(`${artifact.packageName}/sourcemaps`)});`,
+          `await import(${JSON.stringify(`${artifact.packageName}/cli`)});`,
+          // The plugins need a page, so only their documented paths are resolved.
+          `import.meta.resolve(${JSON.stringify(`${artifact.packageName}/page-spy`)});`,
+          `import.meta.resolve(${JSON.stringify(`${artifact.packageName}/record-screen`)});`,
+        ].join("\n"),
+      ],
+      { cwd: project, encoding: "utf8", stdio: "pipe" },
+    );
+  }
+}
+
 function verifyOfflineConsumer(embedded, artifact, packageJson) {
-  const project = fs.mkdtempSync(
-    path.join(os.tmpdir(), `tracera-${artifact.target}-consumer-`),
+  const npmProject = fs.mkdtempSync(
+    path.join(os.tmpdir(), `tracera-${artifact.target}-npm-consumer-`),
+  );
+  const npmCacheDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), `tracera-${artifact.target}-npm-cache-`),
+  );
+  const pnpmProject = fs.mkdtempSync(
+    path.join(os.tmpdir(), `tracera-${artifact.target}-pnpm-consumer-`),
+  );
+  const pnpmStoreDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), `tracera-${artifact.target}-pnpm-store-`),
+  );
+  const pnpmCacheDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), `tracera-${artifact.target}-pnpm-cache-`),
   );
   try {
     fs.writeFileSync(
-      path.join(project, "package.json"),
+      path.join(npmProject, "package.json"),
       `${JSON.stringify({ private: true, type: "module" }, null, 2)}\n`,
     );
     execFileSync(
@@ -117,64 +216,39 @@ function verifyOfflineConsumer(embedded, artifact, packageJson) {
         "--legacy-peer-deps",
         "--no-audit",
         "--no-fund",
+        "--cache",
+        npmCacheDir,
         embedded,
       ],
-      { cwd: project, encoding: "utf8", stdio: "pipe" },
+      { cwd: npmProject, encoding: "utf8", stdio: "pipe" },
     );
-    const installedRoot = installedPackageDirectory(project, artifact.packageName);
-    const installedManifest = JSON.parse(
-      fs.readFileSync(path.join(installedRoot, "package.json"), "utf8"),
+    verifyInstalledPackage(npmProject, artifact, packageJson);
+
+    fs.writeFileSync(
+      path.join(pnpmProject, "package.json"),
+      `${JSON.stringify({ private: true, type: "module" }, null, 2)}\n`,
     );
-    if (
-      installedManifest.name !== packageJson.name ||
-      installedManifest.version !== packageJson.version
-    ) {
-      throw new Error(
-        `TRACERA_DELIVERY_OFFLINE_INSTALL_IDENTITY_INVALID:${artifact.file}`,
-      );
-    }
-    const bundledTool = path.join(installedRoot, "tools", "tracera-sourcemaps.mjs");
-    if (!fs.existsSync(bundledTool)) {
-      throw new Error(
-        `TRACERA_DELIVERY_OFFLINE_SOURCEMAPS_TOOL_MISSING:${artifact.file}`,
-      );
-    }
-    const bundledCli = path.join(installedRoot, "tools", "tracera-cli.mjs");
-    if (!fs.existsSync(bundledCli)) {
-      throw new Error(
-        `TRACERA_DELIVERY_OFFLINE_CLI_TOOL_MISSING:${artifact.file}`,
-      );
-    }
-    for (const dependency of packageJson.bundledDependencies || []) {
-      const dependencyManifest = path.join(
-        installedPackageDirectory(installedRoot, dependency),
-        "package.json",
-      );
-      if (!fs.existsSync(dependencyManifest)) {
-        throw new Error(
-          `TRACERA_DELIVERY_OFFLINE_DEPENDENCY_MISSING:${artifact.file}:${dependency}`,
-        );
-      }
-    }
-    if (artifact.target === "browser") {
-      execFileSync(
-        process.execPath,
-        [
-          "--input-type=module",
-          "--eval",
-          [
-            `await import(${JSON.stringify(artifact.packageName)});`,
-            `await import(${JSON.stringify(`${artifact.packageName}/sourcemaps`)});`,
-            // The plugins need a page, so only their documented paths are resolved.
-            `import.meta.resolve(${JSON.stringify(`${artifact.packageName}/page-spy`)});`,
-            `import.meta.resolve(${JSON.stringify(`${artifact.packageName}/record-screen`)});`,
-          ].join("\n"),
-        ],
-        { cwd: project, encoding: "utf8", stdio: "pipe" },
-      );
-    }
+    execFileSync(
+      "pnpm",
+      [
+        "add",
+        "--ignore-scripts",
+        "--registry=http://127.0.0.1:1",
+        "--store-dir",
+        pnpmStoreDir,
+        "--cache-dir",
+        pnpmCacheDir,
+        embedded,
+      ],
+      { cwd: pnpmProject, encoding: "utf8", stdio: "pipe" },
+    );
+    verifyInstalledPackage(pnpmProject, artifact, packageJson);
   } finally {
-    fs.rmSync(project, { recursive: true, force: true });
+    fs.rmSync(npmProject, { recursive: true, force: true });
+    fs.rmSync(npmCacheDir, { recursive: true, force: true });
+    fs.rmSync(pnpmProject, { recursive: true, force: true });
+    fs.rmSync(pnpmStoreDir, { recursive: true, force: true });
+    fs.rmSync(pnpmCacheDir, { recursive: true, force: true });
   }
 }
 
@@ -340,8 +414,23 @@ for (const artifact of manifest.artifacts) {
       if (!noticeText.includes("KSCrash") || !noticeText.includes("MIT License")) {
         throw new Error(`TRACERA_DELIVERY_IOS_NOTICE_INVALID:${artifact.file}`);
       }
+      const pkgSwiftEntry = tarEntries.find((entry) => entry.endsWith("/Package.swift"));
+      if (!pkgSwiftEntry) {
+        throw new Error(`TRACERA_DELIVERY_IOS_PACKAGE_SWIFT_MISSING:${artifact.file}`);
+      }
+      const pkgSwiftText = String(
+        execFileSync("tar", ["-xOzf", embedded, pkgSwiftEntry], { encoding: "utf8" }),
+      );
+      if (
+        pkgSwiftText.includes("TraceraConformance") ||
+        pkgSwiftText.includes("TraceraTests")
+      ) {
+        throw new Error(
+          `TRACERA_DELIVERY_IOS_PACKAGE_SWIFT_LEAKS_INTERNAL_TARGETS:${artifact.file}`,
+        );
+      }
       process.stdout.write(
-        `verified iOS delivery ${artifact.file}: PrivacyInfo.xcprivacy + vendored KSCrash core + MIT NOTICE\n`,
+        `verified iOS delivery ${artifact.file}: PrivacyInfo.xcprivacy + vendored KSCrash core + MIT NOTICE + clean Package.swift\n`,
       );
     } else if (artifact.kind === "application-sdk" && artifact.target === "android") {
       const tarEntries = String(execFileSync("tar", ["-tzf", embedded], { encoding: "utf8" }))

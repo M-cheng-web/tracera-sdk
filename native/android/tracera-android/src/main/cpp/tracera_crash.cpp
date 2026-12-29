@@ -1,6 +1,9 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#ifndef _LARGEFILE64_SOURCE
+#define _LARGEFILE64_SOURCE
+#endif
 
 #include <jni.h>
 #include <android/log.h>
@@ -72,10 +75,24 @@ struct IsolatedDumpContext {
   CrashRecord* record;
 };
 
+// Lock-free atomic crash_fd ownership state machine (async-signal-safe):
+//   0 = kFdIdle          (crash_fd empty, idle)
+//   1 = kFdProbeStaging  (sole probe_owner_tid actively writing or truncating crash_fd)
+//   2 = kFdProbeStaged   (speculative probe record staged on disk while inside oldact)
+//   3 = kFdFatalOwned    (terminal: sole fatal thread owns crash_fd + isolated_dumper_stack)
+//   4 = kFdAcking        (sole ack_owner_tid truncating crash_fd inside nativeAcknowledge)
+constexpr int32_t kFdIdle = 0;
+constexpr int32_t kFdProbeStaging = 1;
+constexpr int32_t kFdProbeStaged = 2;
+constexpr int32_t kFdFatalOwned = 3;
+constexpr int32_t kFdAcking = 4;
+
 int crash_fd = -1;
 int handlers_installed = 0;
-volatile sig_atomic_t crash_recorded = 0;
-volatile sig_atomic_t handler_active = 0;
+volatile int32_t crash_fd_state = kFdIdle;
+volatile pid_t probe_owner_tid = 0;
+volatile pid_t ack_owner_tid = 0;
+volatile pid_t fatal_handler_tid = 0;
 volatile sig_atomic_t oldact_may_recover[NSIG] = {};
 struct ImageTable {
   LoadedImage images[kMaxImages];
@@ -90,7 +107,9 @@ const ImageTable& active_images() {
   return image_tables[__atomic_load_n(&active_image_table, __ATOMIC_ACQUIRE)];
 }
 char frozen_crash_report_id[kReportIdCapacity] = {};
+// Separate buffers so recoverable probing on one thread can NEVER clobber a concurrent fatal crash.
 CrashRecord signal_record_buffer{};
+CrashRecord probe_record_buffer{};
 alignas(16) uint8_t isolated_dumper_stack[kChildStackSize];
 
 // Re-fault loop detection for recoverable VM (ART/V8/Hermes) SIGSEGV/SIGBUS probing
@@ -155,14 +174,17 @@ bool is_app_image_path(const char* path) {
          std::strncmp(path, "/vendor/", 8) != 0;
 }
 
-bool read_elf_build_id_from_file(const char* path, char out_hex[kImageIdCapacity]) {
+// Async-signal-safe ELF Build-ID reader supporting BOTH standalone `.so` files (elf_file_base == 0)
+// and uncompressed `.so` libraries mapped directly from inside Android 15+ 16KB `base.apk`
+// (`useLegacyPackaging = false`, where the embedded ELF begins at a non-zero ZIP file offset).
+bool read_elf_build_id_from_file(const char* path, uint64_t elf_file_base, char out_hex[kImageIdCapacity]) {
   if (path == nullptr || path[0] != '/' || out_hex == nullptr) return false;
   out_hex[0] = '\0';
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
 
   ElfW(Ehdr) ehdr{};
-  if (pread(fd, &ehdr, sizeof(ehdr), 0) != static_cast<ssize_t>(sizeof(ehdr)) ||
+  if (pread64(fd, &ehdr, sizeof(ehdr), static_cast<off64_t>(elf_file_base)) != static_cast<ssize_t>(sizeof(ehdr)) ||
       ehdr.e_ident[0] != ELFMAG0 || ehdr.e_ident[1] != ELFMAG1 ||
       ehdr.e_ident[2] != ELFMAG2 || ehdr.e_ident[3] != ELFMAG3) {
     close(fd);
@@ -174,12 +196,12 @@ bool read_elf_build_id_from_file(const char* path, char out_hex[kImageIdCapacity
   const size_t phnum = std::min<size_t>(ehdr.e_phnum, 64);
   for (size_t i = 0; i < phnum && !found; i++) {
     ElfW(Phdr) phdr{};
-    const off_t ph_off = static_cast<off_t>(ehdr.e_phoff + i * sizeof(ElfW(Phdr)));
-    if (pread(fd, &phdr, sizeof(phdr), ph_off) != static_cast<ssize_t>(sizeof(phdr))) break;
+    const off64_t ph_off = static_cast<off64_t>(elf_file_base + ehdr.e_phoff + i * sizeof(ElfW(Phdr)));
+    if (pread64(fd, &phdr, sizeof(phdr), ph_off) != static_cast<ssize_t>(sizeof(phdr))) break;
     if (phdr.p_type != PT_NOTE || phdr.p_filesz == 0 || phdr.p_filesz > 4096) continue;
     uint8_t note_buf[4096];
     const size_t note_len = static_cast<size_t>(phdr.p_filesz);
-    if (pread(fd, note_buf, note_len, static_cast<off_t>(phdr.p_offset)) != static_cast<ssize_t>(note_len)) {
+    if (pread64(fd, note_buf, note_len, static_cast<off64_t>(elf_file_base + phdr.p_offset)) != static_cast<ssize_t>(note_len)) {
       continue;
     }
     size_t cursor = 0;
@@ -212,31 +234,38 @@ bool read_elf_build_id_from_file(const char* path, char out_hex[kImageIdCapacity
   return found;
 }
 
-// Virtual address that the ELF file assigns to `file_offset` in its executable segment.
-// Linkers may place that segment at an address different from its file offset, so
-// "mapping start - mapping offset" is not the load bias.
-bool read_elf_executable_vaddr(const char* path, uint64_t file_offset, uint64_t* out_vaddr) {
-  if (path == nullptr || path[0] != '/' || out_vaddr == nullptr) return false;
+// Virtual address that the ELF file assigns to `rel_offset = map_file_offset - elf_file_base`
+// in its executable segment. Linkers may place that segment at an address different from its file
+// offset, so "mapping start - mapping offset" is not the load bias.
+bool read_elf_executable_vaddr(
+    const char* path,
+    uint64_t elf_file_base,
+    uint64_t map_file_offset,
+    uint64_t* out_vaddr) {
+  if (path == nullptr || path[0] != '/' || out_vaddr == nullptr || map_file_offset < elf_file_base) {
+    return false;
+  }
+  const uint64_t rel_offset = map_file_offset - elf_file_base;
   const int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) return false;
   bool found = false;
   ElfW(Ehdr) ehdr{};
-  if (pread(fd, &ehdr, sizeof(ehdr), 0) == static_cast<ssize_t>(sizeof(ehdr)) &&
+  if (pread64(fd, &ehdr, sizeof(ehdr), static_cast<off64_t>(elf_file_base)) == static_cast<ssize_t>(sizeof(ehdr)) &&
       ehdr.e_ident[0] == ELFMAG0 && ehdr.e_ident[1] == ELFMAG1 &&
       ehdr.e_ident[2] == ELFMAG2 && ehdr.e_ident[3] == ELFMAG3) {
     const size_t phnum = std::min<size_t>(ehdr.e_phnum, 64);
     for (size_t i = 0; i < phnum; i++) {
       ElfW(Phdr) phdr{};
-      const off_t ph_off = static_cast<off_t>(ehdr.e_phoff + i * sizeof(ElfW(Phdr)));
-      if (pread(fd, &phdr, sizeof(phdr), ph_off) != static_cast<ssize_t>(sizeof(phdr))) break;
+      const off64_t ph_off = static_cast<off64_t>(elf_file_base + ehdr.e_phoff + i * sizeof(ElfW(Phdr)));
+      if (pread64(fd, &phdr, sizeof(phdr), ph_off) != static_cast<ssize_t>(sizeof(phdr))) break;
       if (phdr.p_type != PT_LOAD || (phdr.p_flags & PF_X) == 0) continue;
       const uint64_t segment_offset = static_cast<uint64_t>(phdr.p_offset);
       // The mapping starts at the page boundary at or below the segment's own offset.
-      if (file_offset + 65536 <= segment_offset ||
-          file_offset >= segment_offset + static_cast<uint64_t>(phdr.p_filesz)) {
+      if (rel_offset + 65536 <= segment_offset ||
+          rel_offset >= segment_offset + static_cast<uint64_t>(phdr.p_filesz)) {
         continue;
       }
-      *out_vaddr = static_cast<uint64_t>(phdr.p_vaddr) - segment_offset + file_offset;
+      *out_vaddr = static_cast<uint64_t>(phdr.p_vaddr) - segment_offset + rel_offset;
       found = true;
       break;
     }
@@ -282,6 +311,17 @@ void resolve_missing_frames_from_proc_maps(CrashRecord* record) {
   char line[512];
   size_t line_len = 0;
 
+  // Fixed-size ring of immediately preceding file mappings so uncompressed `.so` files
+  // mmap'd from inside Android 15+ `base.apk` (`r--p` ELF header followed by `r-xp` code)
+  // can locate their embedded ELF base file offset with zero heap allocation.
+  struct RecentFileMap {
+    uint64_t offset;
+    char path[256];
+    bool valid;
+  };
+  RecentFileMap recent_maps[6]{};
+  size_t recent_cursor = 0;
+
   auto process_line = [&](const char* text) {
     const char* p = text;
     uint64_t start = 0, end = 0, offset = 0;
@@ -307,24 +347,66 @@ void resolve_missing_frames_from_proc_maps(CrashRecord* record) {
         hits_any = true;
       }
     }
-    if (!hits_any) return;
 
-    char build_id[kImageIdCapacity];
-    if (!read_elf_build_id_from_file(p, build_id)) return;
-    uint64_t vaddr = offset;
-    (void)read_elf_executable_vaddr(p, offset, &vaddr);
-    const uint64_t base = start >= vaddr ? (start - vaddr) : start;
-    if (record->program_counter >= start && record->program_counter < end && record->image_id[0] == '\0') {
-      record->canonical_program_counter = record->program_counter - base;
-      copy_fixed(record->image_id, sizeof(record->image_id), build_id);
-    }
-    for (uint32_t i = 0; i < record->frame_count && i < kMaxFrames; i++) {
-      if (record->frame_addresses[i] >= start && record->frame_addresses[i] < end &&
-          record->frame_image_ids[i][0] == '\0') {
-        record->frame_canonical_addresses[i] = record->frame_addresses[i] - base;
-        copy_fixed(record->frame_image_ids[i], kImageIdCapacity, build_id);
+    if (hits_any) {
+      char build_id[kImageIdCapacity];
+      uint64_t elf_file_base = 0;
+      uint64_t resolved_vaddr = offset;
+      bool found_elf = false;
+      if (read_elf_build_id_from_file(p, 0, build_id)) {
+        elf_file_base = 0;
+        resolved_vaddr = offset;
+        (void)read_elf_executable_vaddr(p, 0, offset, &resolved_vaddr);
+        found_elf = true;
+      } else if (offset > 0) {
+        // Embedded uncompressed `.so` inside Android 15+ `base.apk`: ALWAYS validate that
+        // `offset - candidate_base` genuinely falls within that ELF's `PT_LOAD (PF_X)` segment
+        // BEFORE accepting its GNU Build-ID so neighboring `.so` files in `base.apk` can never
+        // be misattributed to this mapping.
+        uint64_t candidate_vaddr = 0;
+        if (read_elf_executable_vaddr(p, offset, offset, &candidate_vaddr) &&
+            read_elf_build_id_from_file(p, offset, build_id)) {
+          elf_file_base = offset;
+          resolved_vaddr = candidate_vaddr;
+          found_elf = true;
+        } else {
+          for (size_t back = 1; back <= 6; back++) {
+            const size_t idx = (recent_cursor + 6 - back) % 6;
+            const RecentFileMap& prev = recent_maps[idx];
+            if (!prev.valid || prev.offset > offset) continue;
+            if (std::strcmp(prev.path, p) != 0) continue;
+            if (read_elf_executable_vaddr(p, prev.offset, offset, &candidate_vaddr) &&
+                read_elf_build_id_from_file(p, prev.offset, build_id)) {
+              elf_file_base = prev.offset;
+              resolved_vaddr = candidate_vaddr;
+              found_elf = true;
+              break;
+            }
+          }
+        }
+      }
+      if (found_elf) {
+        const uint64_t vaddr = resolved_vaddr;
+        const uint64_t base = start >= vaddr ? (start - vaddr) : start;
+        if (record->program_counter >= start && record->program_counter < end && record->image_id[0] == '\0') {
+          record->canonical_program_counter = record->program_counter - base;
+          copy_fixed(record->image_id, sizeof(record->image_id), build_id);
+        }
+        for (uint32_t i = 0; i < record->frame_count && i < kMaxFrames; i++) {
+          if (record->frame_addresses[i] >= start && record->frame_addresses[i] < end &&
+              record->frame_image_ids[i][0] == '\0') {
+            record->frame_canonical_addresses[i] = record->frame_addresses[i] - base;
+            copy_fixed(record->frame_image_ids[i], kImageIdCapacity, build_id);
+          }
+        }
       }
     }
+
+    RecentFileMap& slot = recent_maps[recent_cursor];
+    slot.offset = offset;
+    copy_fixed(slot.path, sizeof(slot.path), p);
+    slot.valid = true;
+    recent_cursor = (recent_cursor + 1) % 6;
   };
 
   while (true) {
@@ -516,19 +598,59 @@ void reset_probe_state() {
 }
 
 void uninstall_handlers() {
+  if (__atomic_load_n(&crash_fd_state, __ATOMIC_ACQUIRE) == kFdFatalOwned) {
+    // Process is actively dumping a fatal crash: leave crash_fd, state, altstack,
+    // and fatal_handler_tid completely untouched.
+    return;
+  }
   if (handlers_installed != 0) {
     (void)xcc_signal_crash_unregister();
-    xcc_signal_crash_restore_altstack();
-    handlers_installed = 0;
   }
   for (int sig = 0; sig < NSIG; sig++) {
     oldact_may_recover[sig] = 0;
   }
-  if (crash_fd >= 0) close(crash_fd);
-  crash_fd = -1;
-  crash_recorded = 0;
-  handler_active = 0;
+
+  // Synchronize with any concurrent in-flight probe/ack before closing crash_fd or
+  // restoring the signal altstack. Never override terminal kFdFatalOwned.
+  struct timespec slice{};
+  slice.tv_sec = 0;
+  slice.tv_nsec = 1000000L;  // 1 ms
+  bool claimed_for_teardown = false;
+  for (int attempt = 0; attempt < 250; attempt++) {
+    int32_t state = __atomic_load_n(&crash_fd_state, __ATOMIC_ACQUIRE);
+    if (state == kFdFatalOwned) {
+      return;
+    }
+    if (state == kFdProbeStaging || state == kFdAcking) {
+      (void)nanosleep(&slice, nullptr);
+      continue;
+    }
+    if (__atomic_compare_exchange_n(
+            &crash_fd_state, &state, kFdAcking, false,
+            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      claimed_for_teardown = true;
+      break;
+    }
+  }
+  if (!claimed_for_teardown) {
+    return;
+  }
+
+  __atomic_store_n(&ack_owner_tid, gettid(), __ATOMIC_RELEASE);
+  if (handlers_installed != 0) {
+    xcc_signal_crash_restore_altstack();
+    handlers_installed = 0;
+  }
+  if (crash_fd >= 0) {
+    close(crash_fd);
+    crash_fd = -1;
+  }
   reset_probe_state();
+  __atomic_store_n(&ack_owner_tid, 0, __ATOMIC_RELEASE);
+  int32_t expected_acking = kFdAcking;
+  (void)__atomic_compare_exchange_n(
+      &crash_fd_state, &expected_acking, kFdIdle, false,
+      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 uint64_t program_counter(void* context) {
@@ -660,9 +782,73 @@ void write_record_via_isolated_dumper(int fd, CrashRecord* record) {
   }
 }
 
+uintptr_t query_kernel_signal_handler(int signal_number) {
+  // Query the kernel signal disposition directly via SYS_rt_sigaction so Android's libsigchain
+  // user-handler cache cannot mask debuggerd resetting the real kernel handler to SIG_DFL.
+  struct KernelRtSigaction {
+    uintptr_t handler;
+    unsigned long flags;
+    uintptr_t restorer;
+    uint64_t mask;
+    uint64_t pad[4];
+  };
+  KernelRtSigaction kact{};
+  if (syscall(SYS_rt_sigaction, signal_number, nullptr, &kact, static_cast<size_t>(8)) != 0) {
+    return static_cast<uintptr_t>(-1);
+  }
+  return kact.handler;
+}
+
+// Atomically claim terminal exclusive ownership of crash_fd and isolated_dumper_stack.
+// Returns true for AT MOST ONE fatal thread in the entire process lifetime; waits up to
+// ~250ms (using async-signal-safe nanosleep) if another thread is mid-fsync in kFdProbeStaging
+// or kFdAcking, and breaks immediately on genuine same-thread self-reentry.
+bool claim_fatal_fd_ownership(pid_t self_tid) {
+  if (crash_fd < 0) return false;
+  struct timespec slice{};
+  slice.tv_sec = 0;
+  slice.tv_nsec = 1000000L;  // 1 ms
+  for (int attempt = 0; attempt < 250; attempt++) {
+    int32_t state = __atomic_load_n(&crash_fd_state, __ATOMIC_ACQUIRE);
+    if (state == kFdFatalOwned) return false;
+    if (state == kFdProbeStaging) {
+      if (__atomic_load_n(&probe_owner_tid, __ATOMIC_ACQUIRE) == self_tid) {
+        if (__atomic_compare_exchange_n(
+                &crash_fd_state, &state, kFdFatalOwned, false,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+          return true;
+        }
+        continue;
+      }
+      (void)nanosleep(&slice, nullptr);
+      continue;
+    }
+    if (state == kFdAcking) {
+      if (__atomic_load_n(&ack_owner_tid, __ATOMIC_ACQUIRE) == self_tid) {
+        if (__atomic_compare_exchange_n(
+                &crash_fd_state, &state, kFdFatalOwned, false,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+          return true;
+        }
+        continue;
+      }
+      (void)nanosleep(&slice, nullptr);
+      continue;
+    }
+    if (__atomic_compare_exchange_n(
+            &crash_fd_state, &state, kFdFatalOwned, false,
+            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void tracera_signal_handler(int signal_number, siginfo_t* info, void* context) {
-  // Guard against recursive re-entry inside our own handler
-  if (__atomic_exchange_n(&handler_active, 1, __ATOMIC_ACQ_REL) != 0) {
+  const pid_t tid = gettid();
+
+  // Guard against recursive re-entry on THIS SAME thread while inside our fatal dumper path
+  if (__atomic_load_n(&fatal_handler_tid, __ATOMIC_ACQUIRE) == tid) {
     (void)xcc_signal_crash_unregister();
     if (info != nullptr) {
       (void)xcc_signal_crash_queue(info);
@@ -670,18 +856,19 @@ void tracera_signal_handler(int signal_number, siginfo_t* info, void* context) {
     return;
   }
 
-  const pid_t tid = gettid();
   const uint64_t pc_before = program_counter(context);
   const uint64_t fault_addr = (info != nullptr && xcc_util_signal_has_si_addr(info))
                                   ? static_cast<uint64_t>(reinterpret_cast<uintptr_t>(info->si_addr))
                                   : 0;
 
-  // Check for ART/V8/Hermes recoverable SIGSEGV/SIGBUS handler installed before Tracera
+  // Check for ART/V8/Hermes recoverable SIGSEGV/SIGBUS handler installed before Tracera.
+  // If THIS same thread already owns probe_owner_tid, oldact itself faulted recursively -> fatal path.
   const bool is_recoverable_candidate =
       signal_number >= 0 && signal_number < NSIG &&
       (signal_number == SIGSEGV || signal_number == SIGBUS) &&
       oldact_may_recover[signal_number] != 0 &&
-      info != nullptr && !SI_FROMUSER(info);
+      info != nullptr && !SI_FROMUSER(info) &&
+      __atomic_load_n(&probe_owner_tid, __ATOMIC_ACQUIRE) != tid;
 
   const bool is_repeated_unrecovered_fault =
       (last_probe_tid == tid &&
@@ -695,64 +882,117 @@ void tracera_signal_handler(int signal_number, siginfo_t* info, void* context) {
     if (xcc_signal_crash_get_oldact(signal_number, &oldact) == 0 &&
         (oldact.sa_flags & SA_SIGINFO) != 0 &&
         oldact.sa_sigaction != nullptr) {
-      // Stage crash record first so a real fatal crash where oldact chains directly to debuggerd
-      // and terminates the process is still durably preserved on disk.
-      if (crash_fd >= 0 && crash_recorded == 0) {
-        populate_crash_facts(signal_record_buffer, signal_number, info, context);
-        (void)persist_record_to_fd(crash_fd, &signal_record_buffer, false);
-        populate_crash_frames(signal_record_buffer, context);
-        (void)persist_record_to_fd(crash_fd, &signal_record_buffer);
+      pid_t expected_probe = 0;
+      const bool owns_probe = __atomic_compare_exchange_n(
+          &probe_owner_tid, &expected_probe, tid, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+
+      const uintptr_t kernel_handler_before = query_kernel_signal_handler(signal_number);
+      bool staged_on_fd = false;
+
+      if (owns_probe) {
+        // Speculatively stage into dedicated probe_record_buffer ONLY if crash_fd is idle.
+        // Never touches signal_record_buffer and never overwrites a kFdFatalOwned crash.
+        int32_t expected_fd = kFdIdle;
+        if (crash_fd >= 0 &&
+            __atomic_compare_exchange_n(
+                &crash_fd_state, &expected_fd, kFdProbeStaging, false,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+          populate_crash_facts(probe_record_buffer, signal_number, info, context);
+          (void)persist_record_to_fd(crash_fd, &probe_record_buffer, false);
+          populate_crash_frames(probe_record_buffer, context);
+          (void)persist_record_to_fd(crash_fd, &probe_record_buffer);
+          staged_on_fd = true;
+          int32_t staging = kFdProbeStaging;
+          (void)__atomic_compare_exchange_n(
+              &crash_fd_state, &staging, kFdProbeStaged, false,
+              __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+        last_probe_tid = tid;
+        last_probe_sig = signal_number;
+        last_probe_pc = pc_before;
+        last_probe_fault_addr = fault_addr;
       }
 
-      last_probe_tid = tid;
-      last_probe_sig = signal_number;
-      last_probe_pc = pc_before;
-      last_probe_fault_addr = fault_addr;
-
-      // Release re-entry guard while invoking previous VM/runtime handler
-      __atomic_store_n(&handler_active, 0, __ATOMIC_RELEASE);
       oldact.sa_sigaction(signal_number, info, context);
 
-      // If oldact returned, inspect whether the VM recovered vs. uninstalled handlers for fatal death
+      // Inspect BOTH userspace sigaction (libsigchain) AND raw kernel rt_sigaction:
+      // Android debuggerd resets the real kernel handler to SIG_DFL via raw syscall
+      // (bypassing libsigchain) before returning to trigger fatal death.
       struct sigaction current{};
       const bool handler_still_ours =
           (sigaction(signal_number, nullptr, &current) == 0 &&
            (current.sa_flags & SA_SIGINFO) != 0 &&
            current.sa_sigaction == tracera_signal_handler);
+      const uintptr_t kernel_handler_after = query_kernel_signal_handler(signal_number);
+      const bool kernel_handler_reset =
+          kernel_handler_after == reinterpret_cast<uintptr_t>(SIG_DFL) ||
+          kernel_handler_after == reinterpret_cast<uintptr_t>(SIG_IGN) ||
+          (kernel_handler_before != static_cast<uintptr_t>(-1) &&
+           kernel_handler_after != static_cast<uintptr_t>(-1) &&
+           kernel_handler_after != kernel_handler_before);
 
-      if (!handler_still_ours) {
-        // Previous handler reset sigaction to SIG_DFL/debuggerd (fatal crash): keep staged record
-        crash_recorded = 1;
+      if (!owns_probe) {
+        // Concurrent recoverable candidate on another thread while Thread 1 held probe_owner_tid:
+        // if VM recovered, return cleanly without touching shared probe/fd state; if fatal, fall through.
+        if (handler_still_ours && !kernel_handler_reset) {
+          return;
+        }
+      } else if (!handler_still_ours || kernel_handler_reset) {
+        // Previous handler (or debuggerd via raw rt_sigaction) uninstalled handler for fatal death:
+        // atomically claim terminal kFdFatalOwned before touching isolated_dumper_stack / crash_fd.
+        if (claim_fatal_fd_ownership(tid)) {
+          __atomic_store_n(&fatal_handler_tid, tid, __ATOMIC_RELEASE);
+          if (!staged_on_fd) {
+            populate_crash_facts(probe_record_buffer, signal_number, info, context);
+            populate_crash_frames(probe_record_buffer, context);
+          }
+          write_record_via_isolated_dumper(crash_fd, &probe_record_buffer);
+          __atomic_store_n(&fatal_handler_tid, 0, __ATOMIC_RELEASE);
+        }
         reset_probe_state();
+        __atomic_store_n(&probe_owner_tid, 0, __ATOMIC_RELEASE);
+        return;
+      } else {
+        // Previous VM handler recovered (PC rewritten to landing pad or mprotect guard recovery):
+        // ONLY truncate crash_fd if crash_fd_state is STILL kFdProbeStaged (never wipe kFdFatalOwned!).
+        if (staged_on_fd) {
+          int32_t expected_staged = kFdProbeStaged;
+          if (__atomic_compare_exchange_n(
+                  &crash_fd_state, &expected_staged, kFdProbeStaging, false,
+                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (crash_fd >= 0) {
+              (void)ftruncate(crash_fd, 0);
+              (void)fsync(crash_fd);
+            }
+            int32_t expected_staging = kFdProbeStaging;
+            (void)__atomic_compare_exchange_n(
+                &crash_fd_state, &expected_staging, kFdIdle, false,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+          }
+        }
+        const uint64_t pc_after = program_counter(context);
+        if (pc_after != pc_before) {
+          reset_probe_state();
+        } else {
+          last_probe_same_fault_retries = 1;
+        }
+        __atomic_store_n(&probe_owner_tid, 0, __ATOMIC_RELEASE);
         return;
       }
-
-      // Previous VM handler recovered (PC rewritten to landing pad or mprotect guard recovery):
-      // roll back staged crash record and NEVER lock out subsequent real crashes.
-      if (crash_fd >= 0) {
-        (void)ftruncate(crash_fd, 0);
-        (void)fsync(crash_fd);
-      }
-      crash_recorded = 0;
-      const uint64_t pc_after = program_counter(context);
-      if (pc_after != pc_before) {
-        reset_probe_state();
-      } else {
-        last_probe_same_fault_retries = 1;
-      }
-      return;
     }
   }
 
-  // Fatal signal path: record once via xCrash isolated dumper + async-signal-safe fallback
-  reset_probe_state();
-  if (crash_fd >= 0 && __atomic_exchange_n(&crash_recorded, 1, __ATOMIC_ACQ_REL) == 0) {
+  // Fatal signal path: terminal kFdFatalOwned guarantees exclusive ownership of
+  // signal_record_buffer, crash_fd, and isolated_dumper_stack across all threads.
+  if (claim_fatal_fd_ownership(tid)) {
+    __atomic_store_n(&fatal_handler_tid, tid, __ATOMIC_RELEASE);
     // All signals are blocked here: if unwinding a damaged stack faults, the kernel ends the
     // process at once, so the facts must already be on disk.
     populate_crash_facts(signal_record_buffer, signal_number, info, context);
     (void)persist_record_to_fd(crash_fd, &signal_record_buffer);
     populate_crash_frames(signal_record_buffer, context);
     write_record_via_isolated_dumper(crash_fd, &signal_record_buffer);
+    __atomic_store_n(&fatal_handler_tid, 0, __ATOMIC_RELEASE);
   }
 
   // Restore original signal handlers (debuggerd / SIG_DFL) so Android Tombstone runs cleanly.
@@ -767,7 +1007,6 @@ void tracera_signal_handler(int signal_number, siginfo_t* info, void* context) {
   if (info != nullptr) {
     (void)xcc_signal_crash_queue(info);
   }
-  __atomic_store_n(&handler_active, 0, __ATOMIC_RELEASE);
 }
 
 }  // namespace
@@ -780,23 +1019,46 @@ tracera_known_android_native_crash_fixture(int value) {
 extern "C" JNIEXPORT jint JNICALL
 Java_io_tracera_sdk_NativeCrashIntegration_nativeInstall(JNIEnv* env, jclass, jstring path) {
   if (crash_fd >= 0) return EALREADY;
-  crash_recorded = 0;
-  handler_active = 0;
+  int32_t expected_idle = kFdIdle;
+  if (!__atomic_compare_exchange_n(
+          &crash_fd_state, &expected_idle, kFdAcking, false,
+          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    return EBUSY;
+  }
+  __atomic_store_n(&ack_owner_tid, gettid(), __ATOMIC_RELEASE);
   reset_probe_state();
   prepare_images();
   const char* bytes = env->GetStringUTFChars(path, nullptr);
   crash_fd = open(bytes, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR);
   env->ReleaseStringUTFChars(path, bytes);
-  if (crash_fd < 0) return errno;
+  if (crash_fd < 0) {
+    const int err = errno;
+    __atomic_store_n(&ack_owner_tid, 0, __ATOMIC_RELEASE);
+    int32_t expected_acking = kFdAcking;
+    (void)__atomic_compare_exchange_n(
+        &crash_fd_state, &expected_acking, kFdIdle, false,
+        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    return err;
+  }
 
   const int rc = xcc_signal_crash_register(tracera_signal_handler);
   if (rc != 0) {
     close(crash_fd);
     crash_fd = -1;
+    __atomic_store_n(&ack_owner_tid, 0, __ATOMIC_RELEASE);
+    int32_t expected_acking = kFdAcking;
+    (void)__atomic_compare_exchange_n(
+        &crash_fd_state, &expected_acking, kFdIdle, false,
+        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     return rc;
   }
   handlers_installed = 1;
   classify_previous_vm_handlers();
+  __atomic_store_n(&ack_owner_tid, 0, __ATOMIC_RELEASE);
+  int32_t expected_acking = kFdAcking;
+  (void)__atomic_compare_exchange_n(
+      &crash_fd_state, &expected_acking, kFdIdle, false,
+      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
   return 0;
 }
 
@@ -813,11 +1075,22 @@ Java_io_tracera_sdk_NativeCrashIntegration_nativeSetCrashReportId(JNIEnv* env, j
 
 extern "C" JNIEXPORT void JNICALL
 Java_io_tracera_sdk_NativeCrashIntegration_nativeAcknowledge(JNIEnv*, jclass) {
-  if (crash_fd >= 0) {
-    (void)ftruncate(crash_fd, 0);
-    (void)fsync(crash_fd);
+  if (crash_fd < 0) return;
+  int32_t expected = kFdIdle;
+  if (!__atomic_compare_exchange_n(
+          &crash_fd_state, &expected, kFdAcking, false,
+          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    // Never touch crash_fd or override terminal kFdFatalOwned / active probe staging.
+    return;
   }
-  crash_recorded = 0;
+  __atomic_store_n(&ack_owner_tid, gettid(), __ATOMIC_RELEASE);
+  (void)ftruncate(crash_fd, 0);
+  (void)fsync(crash_fd);
+  __atomic_store_n(&ack_owner_tid, 0, __ATOMIC_RELEASE);
+  int32_t expected_acking = kFdAcking;
+  (void)__atomic_compare_exchange_n(
+      &crash_fd_state, &expected_acking, kFdIdle, false,
+      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 extern "C" JNIEXPORT void JNICALL

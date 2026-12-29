@@ -274,7 +274,7 @@ TRACERA_SYMBOL_KEY=sym_... node node_modules/@tracera/wechat-miniapp/tools/trace
 pnpm add ./tracera-sdk-browser-1.0.0.tgz
 ```
 
-只在 Browser/Client 生命周期中初始化，并在框架路由完成后调用 `client.reportPageView({ route: pathname })`。当框架路由成为页面权威时，将 `integrations.pageView` 设为 `false`。Electron 只支持 Renderer；不得在 Main Process 初始化 Browser SDK。完整可运行宿主位于仓库 `examples/`。
+只在 Browser/Client 生命周期中初始化，并在框架路由完成后调用 `client.reportPageView({ route: pathname })`。当框架路由成为页面权威时，将 `integrations.pageView` 设为 `false`。Electron 只支持 Renderer（共用 `@tracera/browser` 运行时契约，不单独维护 Electron 壳 E2E）；不得在 Main Process 初始化 Browser SDK。
 
 框架路由完成后报告实际路由，命名可通过 `hooks.resolvePageIdentity` 读取当前匹配的路由元信息。文件路由项目可以在业务代码里将 `/orders/123` 和 `/orders/456` 对应到 `{ key: "/orders/:id", name: "订单详情" }`；只有已确认同一页面的目录才使用同一键。
 
@@ -293,10 +293,10 @@ pnpm add ./tracera-sdk-browser-1.0.0.tgz
 | Vue 2 | 2.7 |
 | Vue 3 | 3.4–3.x |
 | React | 18–19 |
-| Nuxt | 3.15–4.x 结构契约中的 Client Runtime |
+| Nuxt | 3.15–4.x Client 生命周期直接复用 `@tracera/browser` |
 | 微信小程序与小游戏 | 确定性宿主测试（含冻结 `wx.request` 降级、`Retry-After` 退避与小游戏错误/内存告警）+ 开发者工具自动化探针 |
-| UniApp（H5 / `mp-weixin`） | 复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`，通过 Vue 3 实编译与 SourceMap Debug ID 注入验证 |
-| Taro（H5 / `weapp`） | 复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`，通过 Taro 4 React 实编译与 SourceMap Debug ID 注入验证 |
-| Electron | 仅 Renderer 中的 Browser SDK |
+| UniApp（H5 / `mp-weixin`） | 复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`，通过基于 Vite Vue 3 的双目标条件编译模拟烟测（离线 `.tgz` 零 DOM/`web-vitals` 泄漏、Hook 时序与 `.vue` SourceMap Debug ID 注入；未运行 `@dcloudio` 官方 CLI 编译器） |
+| Taro（H5 / `weapp`） | 复用 `@tracera/browser` 与 `@tracera/wechat-miniapp`，通过基于 Vite React 19 的双目标多入口别名模拟烟测（离线 `.tgz` 零 DOM/`web-vitals` 泄漏、Hook 时序与 `.tsx` SourceMap Debug ID 注入；未运行 `@tarojs` 官方 CLI 编译器） |
+| Electron | 仅 Renderer 中共用 `@tracera/browser` 契约（不宣称独立 Electron 壳 E2E） |
 
-Peer 范围表示仓库已验证的主要契约，不保证每一种平台专属构建工具。正式支持与预览的完整证据边界见[平台选择](./platforms.md)。
+`@tracera/browser` 不声明框架侧 `peerDependencies`，各运行时与构建工具的正式支持和实测证据边界见[平台选择](./platforms.md)。

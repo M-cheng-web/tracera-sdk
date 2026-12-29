@@ -181,149 +181,37 @@ describe("SDK architecture boundaries", () => {
     );
   });
 
-  it("keeps examples independently runnable with one guarded SDK lifecycle", () => {
+  it("keeps the open-source repo pure with only the zero-dependency custom-server reference", () => {
+    expect(existsSync(resolve(root, "probes"))).toBe(false);
     expect(existsSync(resolve(root, "examples/index.html"))).toBe(false);
     expect(existsSync(resolve(root, "examples/hub.ts"))).toBe(false);
-    expect(existsSync(resolve(root, "vite.examples.config.ts"))).toBe(false);
+    expect(existsSync(resolve(root, "examples/vite.config.ts"))).toBe(false);
+    expect(existsSync(resolve(root, "playwright-examples.config.ts"))).toBe(false);
+    expect(existsSync(resolve(root, "playwright-electron.config.ts"))).toBe(false);
+    expect(existsSync(resolve(root, "docs/examples.md"))).toBe(false);
 
     const exampleDirectories = readdirSync(resolve(root, "examples"), {
       withFileTypes: true,
     })
-      .filter(
-        (entry) =>
-          entry.isDirectory() && entry.name !== "shared",
-      )
+      .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
       .sort();
-    expect(exampleDirectories).toHaveLength(9);
-    for (const directory of exampleDirectories) {
-      const packageJson = JSON.parse(
-        readFileSync(
-          resolve(root, "examples", directory, "package.json"),
-          "utf8",
-        ),
-      ) as { scripts?: Record<string, string> };
-      expect(packageJson.scripts?.dev, directory).toBeTruthy();
-      expect(packageJson.scripts?.["build:example"], directory).toBeTruthy();
-      if (directory === "wechat-miniapp" || directory === "wechat-minigame") {
-        expect(
-          packageJson.scripts?.["build:example"],
-          directory,
-        ).toContain("build-miniapp-example.mjs");
-        const entryFile = directory === "wechat-minigame" ? "game.ts" : "app.ts";
-        expect(
-          readFileSync(resolve(root, "examples", directory, entryFile), "utf8"),
-          directory,
-        ).toContain("createTracera");
-        continue;
-      }
-      if (directory === "next") {
-        expect(packageJson.scripts?.["build:example"], directory).toBe(
-          "node ../../scripts/build-framework-example.mjs next",
-        );
-        expect(
-          readFileSync(
-            resolve(root, "examples/next/app/client-shell.tsx"),
-            "utf8",
-          ),
-        ).toContain('"use client"');
-        continue;
-      }
-      if (directory === "nuxt") {
-        expect(packageJson.scripts?.["build:example"], directory).toBe(
-          "node ../../scripts/build-framework-example.mjs nuxt",
-        );
-        expect(
-          readFileSync(resolve(root, "examples/nuxt/app.vue"), "utf8"),
-        ).toContain("mountSdkExample(");
-        continue;
-      }
-      const entryHtml = readFileSync(
-        resolve(root, "examples", directory, "index.html"),
-        "utf8",
-      );
-      if (directory === "custom-server") {
-        expect(entryHtml, directory).toContain(
-          "examples/custom-server/src/index.ts",
-        );
-      } else {
-        expect(entryHtml, directory).toContain(
-          directory === "react" ? "/src/playground.tsx" : "/src/playground.ts",
-        );
-      }
-    }
+    expect(exampleDirectories).toEqual(["custom-server"]);
 
-    const playground = readFileSync(
-      resolve(root, "examples/shared/src/playground.ts"),
+    const customServerSource = readFileSync(
+      resolve(root, "examples/custom-server/src/index.ts"),
       "utf8",
     );
-    expect(playground).toContain('data-action="mount"');
-    expect(playground).toContain('data-action="unmount"');
-    expect(playground).toContain("if (active || mounting || disposed)");
-    expect(playground).toContain("void mount();");
-    expect(playground).toContain('void enablePlugin("record-screen"');
-    expect(playground).toContain('void enablePlugin("page-spy"');
-    expect(playground).toContain("监控 - 错误");
-    expect(playground).toContain("监控 - 点击事件");
-    expect(playground).toContain("监控 - 请求");
-    expect(playground).toContain("监控 - 资源");
-    expect(playground).toContain("监控 - 页面跳转");
-    expect(playground).toContain("监控 - 曝光采集");
-    expect(playground).toContain("官方插件");
-    expect(playground).toContain("grid-template-columns:minmax(0,7fr) minmax(270px,3fr)");
-    expect(playground).toContain("TRACERA_CLIENT_EVENT.REPORT");
-    expect(playground).toContain("getTraceraEventLabelZhCn(event)");
-    expect(playground).toContain('data-report-card');
-    expect(playground).toContain('className = "example-message info"');
-    expect(playground).toContain("pendingExampleTimers");
-    expect(playground).toContain("cancelExampleTasks();");
-    expect(playground).toContain('data-tracera-track-id="example_click_parent"');
-    expect(playground).toContain("EXAMPLE_ROUTE.assetScript");
-    expect(playground).toContain("height:100%;overflow:hidden");
-    expect(playground).toContain("client.getContext()");
-    expect(playground).not.toContain('class="topbar"');
-    expect(playground).not.toContain("toast-stack");
-    expect(playground).not.toContain("data-log");
-    expect(playground).not.toContain("TRACERA_CLIENT_EVENT.CAPTURE");
-    expect(playground).not.toContain('data-page-link="logs"');
-    expect(playground).not.toContain("仅展示普通 Collect");
-    expect(playground).not.toContain("已触发发送");
-    expect(playground).not.toContain("尚未触发普通 Collect 上报");
-    expect(playground).not.toContain("cdn.jsdelivr.net");
-    expect(playground).not.toContain("cambridgeenglish.org");
-    expect(playground).not.toContain("beforeSend(request)");
-    expect(playground).not.toContain("batch: {");
-    expect(playground).not.toContain('data-action="batch-infinite"');
-    expect(playground).not.toContain('addEventListener("beforeunload"');
+    expect(customServerSource).toContain('from "@tracera/protocol"');
+    expect(existsSync(resolve(root, "examples/custom-server/package.json"))).toBe(false);
+    expect(existsSync(resolve(root, "examples/custom-server/index.html"))).toBe(false);
 
-    const frameworkSources: ReadonlyArray<readonly [string, string]> = [
-      ["examples/svelte/src/App.svelte", '"svelte"'],
-      ["examples/angular/src/playground.ts", '"@angular/core"'],
-      ["examples/next/app/client-shell.tsx", '"react"'],
-    ];
-    for (const [file, expectedImport] of frameworkSources) {
-      expect(readFileSync(resolve(root, file), "utf8"), file).toContain(
-        expectedImport,
-      );
-    }
-
-    const viteConfig = readFileSync(
-      resolve(root, "examples/vite.config.ts"),
+    const workspaceYaml = readFileSync(
+      resolve(root, "pnpm-workspace.yaml"),
       "utf8",
     );
-    expect(viteConfig).toContain("/tracera-example-fixtures/asset-script");
-    expect(viteConfig).toContain("/tracera-example-fixtures/business-failure");
-    const ports = [...viteConfig.matchAll(/:\s*(73\d{2}),/gu)].map(
-      (match) => Number(match[1]),
-    );
-    expect(ports).toEqual([
-      7300, 7305, 7306, 7307, 7308, 7310, 7311,
-    ]);
-    expect(new Set(ports).size).toBe(
-      exampleDirectories.filter(
-        (directory) =>
-          directory !== "wechat-miniapp" && directory !== "wechat-minigame",
-      ).length,
-    );
+    expect(workspaceYaml).toContain("- packages/*");
+    expect(workspaceYaml).not.toContain("examples/*");
+    expect(workspaceYaml).not.toContain("electron");
   });
 });
